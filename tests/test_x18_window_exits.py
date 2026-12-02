@@ -13,12 +13,13 @@ except ImportError:
     HAVE = False
 
 def load():
-    """patch_nso.py's encoders, helpers and site_window (the script's lines from its disassembler to retry_block), without the image it works on"""
+    """patch_nso.py's encoders, helpers and site_window (the script's lines from its disassembler to retry_block), without the image it works on or the hops (BX: one patch area, every branch reaches)"""
     with open(os.path.join(TOOLS, 'patch_nso.py'), encoding='utf-8') as f: src = f.read().split('\n')
     a = next(i for i, l in enumerate(src) if l.startswith('md = Cs(')); b = next(i for i, l in enumerate(src) if l.startswith('def retry_block'))
     sys.path.insert(0, TOOLS)
     ns = {'PATCH_OFF': 0x730000, 'KEY_PAGE_OFF': 0x728000, 'KEY_INDEX': {'K18': 0}}
     exec('import struct, re, os\nfrom itertools import combinations\nfrom capstone import *\nfrom nso_asm import *\n', ns)
+    ns['BX'] = ns['B']
     os.environ['DM_TARGET'] = 'android'
     exec('\n'.join(src[a:b]), ns)
     return ns
