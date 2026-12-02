@@ -1356,6 +1356,8 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
     oodle: for a game with Trinity packs (Pokémon Legends: Z-A; profile_guess.py shader_sources), a function that builds the Mac host and returns the split's DM_OODLE_HOST / DM_OODLE_MODULES; called only when the split runs
     aoc: the extracted DLC (extract_aoc), scanned too (DM_SPLIT_AOC): Xenoblade Chronicles 3's DLC archives hold shaders of their own"""
     names = ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv')
+    fresh = sorted(n for n in names if not g.table(n).is_file())   # a profile without its tables yet (one ported from seedds/nxnative, which keeps them for two games) takes this split's, once
+    provisional = provisional or bool(fresh)
     PROG.stage('shader split', step='checking the inputs')   # then a spinner: shader_split.py writes the package and the tables only at the end
     kf = pkg.with_name(pkg.name + '.key')
     key = None if provisional or ALLOW_DAMAGED else fingerprint(('files', tool_files(repo)), ('files', profile_files(g)),
@@ -1374,12 +1376,15 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
         raise BuildError('the shader split found no shaders in main or the RomFS: the game keeps them in a form shader_split.py does not read; locate them (docs/agents) and add a reader')
     if provisional:   # a provisional profile takes the tables as they come
         for n in names: shutil.copyfile(tmp / 'tables' / n, g.table(n))
+        for n, text in EMPTY_TABLES.items():   # the profile's other tables, as a provisional profile gets them
+            if not g.table(n).is_file(): g.table(n).write_text(text, encoding='utf-8')
     else:
         # Data rows byte-identical to the profile's = the same game files the tables were built from; if not, stop (the profile's tables are left alone). Only data rows are compared: the header of Engage's profile tables was written by an older shader_split
         diff = [n for n in names if data_rows((tmp / 'tables' / n).read_bytes()) != data_rows(g.table(n).read_bytes())]
         if diff: raise BuildError(f'the split shader tables differ from game profile {g.id}\'s: {", ".join(diff)} (game files not the versions the profile registers?)')
     rmtree(kf); swap_in(tmp / 'pkg', pkg); rmtree(tmp)
     note = f'{int(m.group(1)):,} shaders' if m else ''
+    if fresh: note += f'; the profile had no tables: they are written into {g.dir}'
     if key: kf.write_text(f'{key}\n{note}\n')
     PROG.end(note)
     return key and package_key(pkg)
