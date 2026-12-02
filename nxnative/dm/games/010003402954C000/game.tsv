@@ -1,0 +1,59 @@
+# GRIME II (Switch, base v0). Unity 6000.3.13f1 IL2CPP, FMOD, SDK 21.4.4, NVN.
+# Ported from seedds/nxnative's profile (f669c82a, c317d8ab). Format: nxnative/dm/games/README.md
+
+# ---- Identity ----
+title_id	010003402954C000
+program_id	010003402954C000
+
+# ---- App ----
+name	GRIME II
+ipa	GrimeIi.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	1.3.19000	main=84f418985659f64a9a056a212ca8d5ed	subsdk0=fc537f0b21c880e89d6f247d22a150ca	sdk=148394139d9d26ca8afd5c9ba5d30601
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# subsdk0 is NintendoSDK_movie.
+modules	main subsdk0 sdk
+romfs_marker	Data/StreamingAssets/aa/Switch/core_scenes_mainmenuscene.bundle
+zip_store	.assets:.bin:.bundle:.dat:.png:.resource:.ress:.metallib
+
+# ---- Memory ----
+# The NPDM declares 16 MiB of system resource. The game maps its own virtual
+# memory in the alias region and doesn't request a conventional heap.
+# seedds/nxnative's build keeps the AddressRegionManager's whole node area (about
+# 1 GiB at the start of the alias region) and mapped 2.26 GiB into the region on
+# the Mac. This rewriter cuts that node area to 62 MB for the game's sdk build
+# (dm/tools/sdk_patches.py CUTS: Graveyard Keeper 2, Tales of Eternia Remastered
+# and Viractal ship the same sdk build), so more of the region is free here.
+# The alias region is 12.375 GiB: upstream's 4.375 GiB and the 8 GB the porter's
+# alias_headroom gives a build the profile was not brought up on. On Android
+# (2026-12-04, two runs of 7 and 9 minutes) the game's regions reached +4.37 GB
+# of the 4.375 GiB region with 2.73 GB reserved: it frees regions and makes new
+# ones higher up, so the end keeps rising. A 128 MiB region was then refused
+# (0x1803) and the game crashed on the empty result (main+0xfe7350, two runs).
+# The Android host reserves the block with MAP_NORESERVE, so the address space
+# costs no memory; the heap and the stack are as before. If a region is still
+# refused ("[RED] [mem] AllocateAddressRegion ... refused"), port again with a
+# larger --alias-headroom.
+mem_reserve	0x340000000
+mem_alias	0x318000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+
+# ---- Shader split ----
+# The game sets near=0 before rendering.
+depth_mode	zero
+shader_groups	/Data/=data
+shader_note	GRIME II shaders
+
+# ---- Frame rate ----
+# No fps_target: seedds/nxnative's 60 fps default goes through its Unity limiter
+# discovery (dm/tools/unity_fps.py) and host pacing, which this rewriter has not
+# (hle_fpslock.c knows particular builds). The game keeps its own limit, Unity's
+# vSync count of two after the startup movie: 30 fps. porter port --fps60 brings
+# the community's FPSLocker config instead.
