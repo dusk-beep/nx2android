@@ -1,0 +1,20 @@
+# GRIME II (010003402954C000), the Switch base game 1.3.19000 (v0): Unity 6000.3.13f1 IL2CPP with FMOD and NVN, SDK 21.4.4.
+# Ported from seedds/nxnative's profile: f669c82a "game: port GRIME II 1.3.19000" and c317d8ab "host/fps: pace GRIME II at a 60 fps target"
+# (0587672c when this was written). Upstream's Mac playtest reached the opening room and its movement prompt; its iPhone and iPad runs were still open.
+#
+# What seedds/nxnative's profile has, and what is different here:
+# - Identity, build rows, modules, romfs_marker, zip_store, depth_mode zero and shader_groups: as upstream's.
+# - Memory: as upstream's (a 5 GiB guest block, a 4.375 GiB alias region, 16 MiB of system resource; the game mapped 2.26 GiB into the alias region on the
+#   Mac). This rewriter also cuts the AddressRegionManager's node area for the game's sdk build (dm/tools/sdk_patches.py CUTS), which upstream's build keeps whole.
+# - First-run load order (patches.py, STUBS of the main build 84f418985659f64a9a056a212ca8d5ed): upstream's code, word for word. Without it the game stays
+#   on a black loading screen: the inactive menu scene is queued before the license request, and that stalls Unity's async queue. The STUBS registry this
+#   rewriter reads it with came with this profile (dm/tools/patch_nso.py "Stubs").
+# - Frame rate: no fps_target. Upstream's 60 fps default (30 selectable) goes through its Unity limiter discovery (dm/tools/unity_fps.py) and host pacing,
+#   which this rewriter has not (hle_fpslock.c knows particular builds). The game keeps its own limit, Unity's vSync count of two after the startup
+#   movie: 30 fps. porter port --fps60 tries the community's FPSLocker config instead.
+# - Shaders: seedds/nxnative keeps no shader tables for the game (its build makes the libraries from the files). This porter's shader split writes them
+#   into this folder on the first port (shader_map.tsv, shader_facts.tsv, shader_pairs.tsv), and its next ports check them.
+#
+# Not yet run on an Android device.
+status	experimental
+orientation	landscape

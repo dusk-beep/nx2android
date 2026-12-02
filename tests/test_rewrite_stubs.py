@@ -134,5 +134,58 @@ class Tool(unittest.TestCase):
         self.assertRegex(src, r"(?s)def stub_address\(off, what, lo_off=None\):.*?\nif BUILD_ID in FRAME_STEP and NAME == 'main':\n.*?fs_site = lambda off, orig: stub_site\(off, orig, 'frame step'\)\n.*?fs_put = lambda off, words, why: stub_put\(off, words, why, 'frame_step'\)\n")
 
 
+class GRIMEII(unittest.TestCase):
+    """The first user of STUBS: GRIME II 1.3.19000's first-run fix (nxnative/dm/games/010003402954C000/patches.py), over the original words at its two sites"""
+    BUILD = '84f418985659f64a9a056a212ca8d5ed'
+    LOAD_SITE, RESUME_SITE, SLOT = 0x2d31dd8, 0x2d31128, 0xa867918   # the Addressables type slot the load site reads
+
+    def patches(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('grime2_patches', REPO / 'nxnative/dm/games/010003402954C000/patches.py')
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        return m
+
+    @staticmethod
+    def image():
+        img = bytearray(PATCH_OFF + 0x1000)
+        word(img, GRIMEII.LOAD_SITE, 0xd003d9a8); word(img, GRIMEII.LOAD_SITE + 4, 0xf9448d08)   # adrp x8, 0xa867000; ldr x8, [x8, #0x918]
+        word(img, GRIMEII.RESUME_SITE, 0x7100151f)                                                   # cmp w8, #5
+        return img
+
+    def test_the_first_run_fix_takes_its_two_sites(self):
+        patches = self.patches()
+        self.assertEqual(list(patches.STUBS), [self.BUILD])
+        img = self.image(); ns = tool(img); st, patch = ctx(ns)
+        self.assertEqual(ns['stub_address'](self.LOAD_SITE, 'test'), self.SLOT)
+        patches.STUBS[self.BUILD](st)
+        load, wait, resume = PATCH_OFF + 0x20, PATCH_OFF + 0xc, PATCH_OFF + 0x28
+        self.assertEqual(len(patch), 16 * 4)
+        self.assertEqual(listing(patch), [('mov', 'x0, xzr'), ('bl', '#0x2b0e760'), ('cbnz', f'w0, #{load:#x}'), ('ldrb', 'w8, [x22, #0x48]'),
+                                          ('cbnz', f'w8, #{load:#x}'), ('str', 'xzr, [x19, #0x18]'), ('mov', 'w8, #6'), ('b', '#0x2d31f54'),
+                                          ('adrp', f'x8, #{self.SLOT & ~0xfff:#x}'), ('b', f'#{self.LOAD_SITE + 4:#x}'), ('cmp', 'w8, #6'),
+                                          ('b.eq', f'#{resume + 4 * 4:#x}'), ('cmp', 'w8, #5'), ('b', f'#{self.RESUME_SITE + 4:#x}'), ('mov', 'x22, x20'), ('b', f'#{wait:#x}')])
+        self.assertEqual(ns['cuts'], [(self.LOAD_SITE, 'a8d903d0', struct.pack('<I', nso_asm.B(self.LOAD_SITE, PATCH_OFF)).hex(), 'finish the first-run license before queuing the inactive menu scene'),
+                                      (self.RESUME_SITE, '1f150071', struct.pack('<I', nso_asm.B(self.RESUME_SITE, resume)).hex(), 'resume first-run preload after its license wait')])
+        self.assertEqual(ns['stats'], {'stub': 2})
+        self.assertEqual([struct.unpack_from('<I', img, o)[0] for o in (self.LOAD_SITE, self.RESUME_SITE)], [nso_asm.B(self.LOAD_SITE, PATCH_OFF), nso_asm.B(self.RESUME_SITE, resume)])
+
+    def test_the_fix_also_reaches_from_the_patch_area_before_the_base(self):
+        """A main over 112 MB gets its patch area 32 MB before its base (patch_nso.py FAR): the fix's sites are 45 MB up, within the reach of B from there"""
+        img = self.image(); ns = tool(img); st, patch = ctx(ns, FRONT)
+        self.patches().STUBS[self.BUILD](st)
+        load, wait, resume = FRONT + 0x20, FRONT + 0xc, FRONT + 0x28
+        self.assertEqual(len(patch), 16 * 4)
+        self.assertEqual(targets(patch, FRONT), [('bl', 0x2b0e760), ('cbnz', load & MASK64), ('cbnz', load & MASK64), ('b', 0x2d31f54), ('adrp', self.SLOT & ~0xfff),
+                                                 ('b', self.LOAD_SITE + 4), ('b.eq', (resume + 4 * 4) & MASK64), ('b', self.RESUME_SITE + 4), ('b', wait & MASK64)])
+        for off, to in ((self.LOAD_SITE, FRONT), (self.RESUME_SITE, resume)):   # the sites branch to the stub wherever it is
+            self.assertEqual(targets(struct.pack('<I', struct.unpack_from('<I', img, off)[0]), off), [('b', to & MASK64)])
+
+    def test_the_fix_refuses_a_build_whose_sites_differ(self):
+        img = self.image(); word(img, self.LOAD_SITE, 0xd003d9a9)   # another adrp page: not the build the fix is bound to
+        st, patch = ctx(tool(img))
+        with self.assertRaisesRegex(AssertionError, 'stub original bytes mismatch 0x2d31dd8: a9d903d0'): self.patches().STUBS[self.BUILD](st)
+        self.assertEqual((patch, tool(img)['cuts']), (bytearray(), []))
+
+
 if __name__ == '__main__':
     unittest.main()

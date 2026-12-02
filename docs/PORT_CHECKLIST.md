@@ -6,7 +6,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 
 "Profile here": `nxnative/dm/games/<title ID>/` has the game's profile from nxnative. "Upstream profile": only seedds/nxnative has one, to read as a reference or starter, not to pull. "60 fps with X" is upstream's note: they run that update at 60 fps (30 on the Switch).
 
-**87 / 132 ported**
+**88 / 133 ported**
 
 - [x] 13 Sentinels: Aegis Rim (Asia) · `01008D7016438000`
 - [x] 13 Sentinels: Aegis Rim · `01003FC01670C000`
@@ -52,6 +52,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] FM24 Touch · `01008B101B87A000`
 - [x] Football Manager 26 Touch · `0100D4A023450000`
 - [x] Graveyard Keeper 2 · `0100005027A18000`
+- [x] GRIME II · `010003402954C000`
 - [x] Hades II · `0100A00019DE0000`
 - [ ] Hades · `0100535012974000` · profile here · iPhone only, through Netflix
 - [x] Hollow Knight: Silksong · `010013C00E930000`
