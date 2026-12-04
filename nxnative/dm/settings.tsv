@@ -130,6 +130,7 @@ DM_NVN_PASSDUMP_ALL	str		debug,ios	?	nvn_mtl.m	Record on every new encode (other
 DM_NVN_PASSGPU	str		debug,ios	?	nvn_mtl.m	
 DM_NVN_PASSGPU_SERIAL	str		debug,ios	?	nvn_mtl.m	
 DM_NVN_PROF	str		debug	?	hle_nvn.c	
+DM_NVN_PROVOKING	str		debug	start	gfx/nvn/hle_nvn.c	first | last: the vertex that supplies flat-shaded inputs (nvnCommandBufferSetProvokingVertexMode); unset: mode 0 is the last vertex, any other value the first (MIO: Memories in Orbit)
 DM_NVN_REGLUM	str		debug,ios	?	nvn_mtl.m	
 DM_NVN_RT_RANGE	str		debug,ios	?	nvn_mtl.m	Narrow candidate, off by default
 DM_NVN_RT_RANGE_CHECK	str		debug	?	rt_range_check.inc	

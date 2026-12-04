@@ -2855,6 +2855,16 @@ NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { (void)c; 
 NVN(nvnCommandBufferSetLineWidth, void, NVNcommandBuffer *c, float w) { (void)c; if (w != 1.0f) ONCE_LOG("SetLineWidth %.2f: Metal has only 1-pixel lines", w); }
 NVN(nvnCommandBufferSetPointSize, void, NVNcommandBuffer *c, float s) { (void)c; (void)s; ONCE_LOG("SetPointSize: the point size comes from the shader"); }
 NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t en, int idx) { *REC(c, OP_PRIM_RESTART, p_prim_restart) = (p_prim_restart){(en & 0xff) != 0, (uint32_t)idx}; }
+// The vertex that supplies flat-shaded inputs: NVN's is the last of each primitive, Vulkan's and Metal's the first. MIO: Memories in Orbit sets the mode once (0; nxnative issue #941)
+// and its visibility-buffer pixel shaders read flat inputs. The enum's order is not public: 0 is taken as the last vertex and any other value as the first. DM_NVN_PROVOKING=first|last
+// overrides it. A game that never calls this draws with the first vertex, as before. Metal has no such state (nvn_mtl.m ignores the record)
+NVN_NOPROTO(nvnCommandBufferSetProvokingVertexMode, void, NVNcommandBuffer *c, uint32_t mode) {
+    int last = mode == 0;
+    const char *e = getenv("DM_NVN_PROVOKING");
+    if (e && !strcmp(e, "first")) last = 0; else if (e && !strcmp(e, "last")) last = 1;
+    ONCE_LOG("SetProvokingVertexMode %u: flat inputs are taken from the %s vertex (DM_NVN_PROVOKING=first|last overrides)", mode, last ? "last" : "first");
+    REC(c, OP_PROVOKING_VERTEX, p_provoking_vertex)->last = last;
+}
 // Rasterizer discard: draws run their vertex stage only (with transform feedback, the capture); recorded, and at replay such a draw rasterizes nothing (nvn_mtl.m)
 NVN(nvnCommandBufferSetRasterizerDiscard, void, NVNcommandBuffer *c, uint32_t en) { REC(c, OP_RAST_DISCARD, p_rast_discard)->on = (en & 0xff) != 0; }
 NVN(nvnCommandBufferSetSampleMask, void, NVNcommandBuffer *c, int m) { (void)c; if ((m & 0xffff) != 0xffff) ONCE_LOG("SetSampleMask %#x: ignored by the host for now", m); }
