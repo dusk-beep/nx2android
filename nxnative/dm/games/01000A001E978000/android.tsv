@@ -1,0 +1,181 @@
+# MIO: Memories in Orbit on Android (Douze Dixièmes' Tonic engine, NVN; update 1.2.0.0, v196608).
+# Ported from seedds/nxnative's profile (babca361, f7176ceb). The renderer is GPU-driven, a visibility
+# buffer over indirect-count multi-draws whose whole level lives in storage buffers, so on Turnip it
+# needs game.tsv's android_sbuf_addr large: without it, on an Adreno 6xx phone the game plays with
+# most level geometry missing, the reads past Turnip's 128 MiB storage-buffer range coming back zero
+# (nxnative #941; Adreno 7xx PC-emulator reports of the same missing geometry have the same cap).
+# Upstream's 60 fps target and present_interval display are the port's rows; this fork holds the
+# console's 30 instead (game.tsv fps_ceiling 30, fps_target 30): the adaptive pacing's ladder is
+# locked on its 30 rung, one present every two ticks, and its 60/40/30 steps no longer show as
+# dips. DM_FPS_TARGET in env.txt overrides the profile's target as before.
+#
+# On Android (Xiaomi M2102J20SI, Snapdragon 855, Adreno 640, Android 13, Mesa Turnip 27.0.0-devel
+# through adrenotools):
+# - 2026-12-04, this game ported before this profile (a provisional game.tsv with the same memory
+#   rows and android_sbuf_addr off): the game boots and plays, and the level geometry is missing
+#   past Turnip's 128 MiB storage-buffer range. The runs with the row above are not yet measured
+#   on a device.
+# - 2026-12-05, with the whole series (v0.4.0-372-gd793d5e): the level geometry, the textures and
+#   the vertex draws are all whole, and the first 3D room runs at one frame a second -- the
+#   whole-pool copy's per-submission merge, the two rows below. The runs with them are not yet
+#   measured on a device.
+# - 2026-12-05, the retest (v0.4.0-373-gc320f9f) with the two rows: still one frame a second in
+#   the first 3D room -- the record stayed shader-wide, and the game's writing visibility
+#   computes bound the whole pool read-only (the per-bind record below is the fix; the sync side
+#   had worked: "copied pools: 3.25 MB each"). Not yet measured on a device with it.
+# - 2026-12-05, the retest with the per-bind record (v0.4.0-373-gf30b070): the game plays --
+#   frame work p50 8-9 ms, the copied pools synced 0.0 MB a submission in the steady state (the
+#   mesh pool's 649 MB went in once, at the load) -- and the frame is the GPU's own 26-46 ms in
+#   the 3D areas. The governor stepped 60/40/30 with that load, its steps showing as the dips
+#   the game feels; game.tsv holds the console's 30 (fps_ceiling 30, fps_target 30). The
+#   tutorial area is small and holds 60; the 3D areas' streamed textures came in with holes and
+#   checkered black spots (the game streams its zones through staging memory no fence holds;
+#   android_b2t_snap below). Not yet measured on a device with either row.
+# - 2026-12-05, the retest with the whole series to that point (v0.4.0-375-g0a6d54b, the log
+#   sent as mio-fine.log): the 30 holds ("pacing: target 30 fps ... ceiling 30"; "frame rate
+#   capped at 30 fps", no governor step line all run) and the mesh pool's copy stays cheap
+#   (0.05-3.25 MB a submission, one full copy at the load). The frame is the GPU's own in the
+#   3D areas: GPU p50 26-39 ms against the 33.3 ms period, of which submit+present p50 24-36 ms
+#   is the fence wait on that GPU time (the menus: GPU ~2 ms, the whole frame 33.3) -- a frame
+#   held at 30 lets the governor lower the GPU clock until the work fills the longer frame, so
+#   the big rooms miss the period (the on-screen windows drop 50-191 of 300 presents, GPU p50
+#   38.8 ms in the heaviest); the DM_GPU_TURBO row below holds the clock there. The streamed
+#   textures are still corrupt, black patches that move with the camera -- the streams are not
+#   buffer -> texture copies at all (the b2t snapshot's line fired once, 830 s in, and the
+#   packaged upload counters stayed 0 all run while 273,888 write-protection faults climbed):
+#   the game writes each texture's storage itself, in zero-copy pools, and trusts the
+#   hardware's consumption of a submission at once, wrapping its staging over the last upload's
+#   bytes the moment the next one is written -- a zero-copy pool's GPU buffer IS that memory,
+#   so the GPU's late reads (a load burst runs seconds behind) see the later upload's bytes in
+#   the earlier texture. Revisiting a zone re-streams it and repairs it, the race corrupts the
+#   next one; the tutorial, its few uploads ahead of any load, stays clean. The streams are
+#   single-level pitch-linear textures (the only content-carrying path left, with the packaged
+#   and b2t counters at 0): android_lin_packaged below is the fix.
+# - 2026-12-05, the retest with every pool copied instead (v0.4.0-377-gda300e2, a
+#   DM_VK_NO_ZEROCOPY row then in this profile, the log sent as mio-crashing.log): the menus
+#   run at 3 fps and the game dies outright at the bigger loads, with nothing in its log (the
+#   low-memory killer's SIGKILL: every copied pool holds a shadow and a baseline, ~3x its
+#   bytes -- 1,065 MB of pools made at the boot, 298 more in the menu load's first second --
+#   and every dirtied 64 KB block of every pool merged twice a submission: submit+present p50
+#   38.8 ms in the first 300 frames with the GPU at ~1 ms, "write-protection faults 27616"
+#   in them). The row is gone: ordering every pool was never the price of ordering the
+#   streams; android_lin_packaged below orders those alone. Not yet measured on a device
+#   with the row.
+status	experimental
+tested	v196608 Xiaomi M2102J20SI (Snapdragon 855, Adreno 640, Android 13, Turnip)
+orientation	landscape
+# Handheld (1280x720) on first launch, the game's own handheld mode; the pause menu's Game tab
+# switches to docked (1920x1080), which has 2.25 times the pixels and the visibility-buffer
+# renderer with them.
+setting	docked=0
+# DM_VK_X_FENCES=1: on Turnip every submission that signals the timeline semaphore blocks in
+# vkQueueSubmit until the previous one has finished on the GPU, which has lost the device mid-run
+# on other games on this phone (settings.tsv DM_VK_X_FENCES; the same row as 01003AF0200B0000 and
+# 010055D009F78000). Not measured on this game.
+env	DM_VK_X_FENCES=1
+# DM_VK_ZEROCOPY_MAX_MB=600: the game's global mesh pool ("[assets] initializing global mesh buffers:
+# 649 MB", guest 0x72b4393000 +0x28a00000) is over the zero-copy chunk size, so without this row it is
+# three chunks of 256 MB, and the game's whole-pool binds -- the storage buffers its shaders address by
+# device address, and the vertex streams with them -- are looked up by their first byte and clipped to
+# the first chunk: the shaders read the 394 MB past it as zero (the missing textures), and the vertex
+# draws past it read the next buffer's memory (the white flashing; the host's [RED] "storage buffer
+# ranges across a memory pool chunk's end", 262,144 of them in one session). Over 600 MB a pool is
+# kept whole as one copied VkBuffer, so one device address covers all 650 MB and every read reaches
+# its data; the pools under 600 MB stay zero-copy, and the copy costs the pool's 650 MB in device
+# memory, its first full sync at the load, and per submission only what the two rows below keep it to.
+env	DM_VK_ZEROCOPY_MAX_MB=600
+# DM_VK_POOL_READBACK_RANGES=1: with the pool whole, the copy-back after every submission merged all
+# 650 MB of the copied pool against its baseline -- the fallback a CPU-cached pool takes when no GPU
+# write of it is recorded, and no draw's storage write was -- staging the shadow through the CPU
+# cache at ~940 ms a submission on this phone, which the next submission waits out through the fence:
+# the first 3D room ran at one frame a second (v0.4.0-372-gd793d5e). With this row the merge covers
+# only the submission's recorded GPU writes. The retest (v0.4.0-373-gc320f9f) still ran at one
+# frame a second (submit+present ~1,380 ms of a ~1,390 ms frame, GPU 63 ms, copied pools synced
+# 3.25 MB a submission): the game's GPU-driven visibility computes read their mesh data through the
+# whole-pool binds the device-address rewrite converted and write their draw counts in other pools,
+# and the shader-wide gate -- a shader that writes anything records every bind of the shader --
+# recorded the whole 650 MB every frame, its merge ~1.3 s on the completion thread, which the next
+# submission waits out through the fence. The record went per bind: a bind is recorded when the
+# game's own translated reflection declares it written (Ryujinx BufferUsageFlags.Write, dmsv_bind
+# flags 4), a converted bind carries the rewrite's own answer (it rewrites every access through
+# the buffer, so no store through it, no write to it), and a plain bind is scanned in its module's
+# SPIR-V. The mesh pool is read-only to the game's shaders, so nothing of it is recorded or merged
+# per frame now, and the sync keeps to the dirtied 64 KB blocks of the geometry the game wrote at
+# load. Not yet measured on a device with the per-bind record.
+env	DM_VK_POOL_READBACK_RANGES=1
+# DM_NVN_MDI_MAX=8192: the game's GPU-driven scene draws through indirect-count multi-draws of up
+# to 8,192 draws, and the host's 1,024 cap made every draw past the first 1,024 -- most of the
+# level ("[RED] indirect-count multi-draw of up to 8192 draws: only the first 1024 are made",
+# nxnative #941; upstream #1062's c7ba23d records a call above the cap as one range the GPU
+# replay masks in batches, which this host's replay has no path for yet, so the row raises the
+# cap per game instead, the same recording the early builds of this game ran). The counts are
+# read by the GPU, so the extra records draw nothing past them.
+env	DM_NVN_MDI_MAX=8192
+# android_b2t_snap (game.tsv): the game streams its zones' textures by buffer → texture copies out
+# of staging memory no GPU fence holds, as the hardware's consumption at once allows. The host's
+# copy runs when the submission executes, and a load burst holds the GPU back seconds (the first
+# 3D area's frames of 2,275 and 740 ms, v0.4.0-373-gf30b070): the game has wrapped its staging
+# ring many times by then, and the copies read the later uploads' bytes into the earlier
+# textures for good -- the holes with white light at the edges (alpha the later data broke) and
+# the checkered black spots (whole BC blocks of another upload) of the 3D areas, while the
+# tutorial (boot's few uploads, the GPU not yet behind) stays clean. nxnative met the same on
+# BioShock Infinite (d47fc6a3 "nvn/texture: snapshot CPU-written buffer-to-texture uploads at
+# submit", its button icons blank) and snapshots the source at the record; the row does the same
+# here (gfx_vk_exec_copies.inc copy_b2t reads the span into the submission's scratch, whose
+# slot's fence gates its reuse, and the copy goes from there), a submission's snapshots capped
+# at 128 MB. The retest (v0.4.0-375-g0a6d54b, mio-fine.log) showed the zones' streams are not
+# buffer -> texture copies at all (this row's line fired once, 830 s in; android_lin_packaged
+# below carries the streams); the row stays as the guard for the copies that do happen.
+# android_lin_packaged (game.tsv): the streams are single-level pitch-linear textures over
+# zero-copy pools, and lin_copy serves those by copying the LIVE pool buffer on the GPU when
+# the submission executes (gfx_vk_tex.c lin_copy: one vkCmdCopyBufferToImage into the image a
+# submission's draws need it in, from the pool's own VkBuffer). A load burst runs the GPU
+# seconds behind, and the game, which writes each streamed texture's bytes into its pool
+# storage itself and wraps its staging over the last upload's bytes the moment the next one is
+# written, has wrapped the ring many times by then: the late copy reads the later upload's
+# bytes into the earlier texture for good -- the black patches that move with the camera
+# (revisiting a zone re-streams it and repairs it, the race corrupts the next one; the
+# tutorial, its few uploads ahead of any load, stays clean; the packaged and b2t counters
+# stayed 0 all run, which is how the streams were found to be these textures). The row takes
+# them down the packaged path instead (gfx_vk_tex.c lin_copy declines, packaged_tex takes the
+# texture): the bytes are read at the record, once, into the submission's scratch, and the
+# storage's pages are write-protected -- a later write faults, is marked, and the next
+# submission's look re-uploads only the written pages, in submission order. A read sees its
+# own submission's bytes however late the GPU runs, and the cost is the streams themselves (a
+# texture's bytes once, plus the pages the game re-writes), not the pools': ordering every
+# pool this way (DM_VK_NO_ZEROCOPY, every pool holding a shadow and a baseline and merging its
+# dirtied blocks twice a submission) ran the menus at 3 fps and the game into the low-memory
+# killer's SIGKILL (v0.4.0-377-gda300e2, mio-crashing.log), and the DM_VK_ZEROCOPY_MAX_MB row
+# above stays the only pool the copy is paid for. The row is env.txt's now (DM_VK_LIN_PACKAGED
+# below, the same gate read at the run; the game.tsv row stays its compiled default): the
+# sixth retest (v0.4.0-377-gc2f3ecaa, the log sent as mio-black.log, a build with the game.tsv
+# row) still had lin_copy carrying the streams -- the replay's "texture uploads" read 0.14 MB
+# in the 600-present window that loaded the game's first zones, hundreds of MB of them, and
+# the write-protection faults climbed by the mesh pool's own 650 MB (166,400 pages, the
+# packaged textures' sweep line's one released texture aside) -- so the port's
+# game_profile.h, made before the row (a header that lacks a row is a port porter/host.py
+# accepts, ADDED_DEFINES), left the define off and the compiled gate never switched. The env
+# row switches any port without making it again, and it takes the LINEAR_RENDER_TARGET
+# textures too (which of the two flags a stream carries is in no log; the packaged path keeps
+# a GPU-drawn image's own drawing, pkg_protect_only, as lin_copy kept a GPU-written LINEAR
+# texture's). Not yet measured on a device with the env row.
+env	DM_VK_LIN_PACKAGED=1
+# DM_VK_ASYNC_PIPE=0: a second guard, for the first 3D area's load. The replay left out
+# 64,550 draws of the 600 presents after the load (its "skipped (no pipeline 78912)" counter,
+# v0.4.0-373-gf30b070), each waiting on a pipeline the background threads had not built; a
+# draw left out whose target is drawn once is lost for the run (the pipeline code's own SMO fog
+# case). With this row every pipeline builds on the replay thread, no draw is left out, and the
+# cost -- a build is 20-35 ms on Adreno -- lands in the load bursts that already stall. Remove
+# the row to see the old behavior again. Not yet measured on a device.
+env	DM_VK_ASYNC_PIPE=0
+# DM_GPU_TURBO=0: the turbo ran in the sixth retest (v0.4.0-377-gc2f3ecaa, the logs sent as
+# mio-uhhh.log and mio-black.log) and cost the run its frames: with it on, the 3D areas ran GPU
+# p50 68-76 ms a frame (~13 fps, submit+present p50 68-72 ms waiting it out, 298-299 of 300
+# presents dropped), and DM_GPU_TURBO=0 in env.txt gave most of the frames back (GPU p50 27-29
+# ms, frame work p50 35-39 ms, 29-93 of 300 dropped) -- the SoC (SM8150, bhima, 59 C at boot)
+# held at its highest clock for minutes runs into the thermal limit, and the throttled clock
+# lands under what the governor's own scaling gives. So the row keeps the turbo off by default
+# (the same row as Rune Factory: Guardians of Azuma, 01003AF0200B0000, the other way: its
+# Handheld 30 holds with the turbo), and a device that wants it sets DM_GPU_TURBO=1 in env.txt
+# -- measured both ways on this device now.
+env	DM_GPU_TURBO=0

@@ -1,0 +1,87 @@
+# MIO: Memories in Orbit (01000A001E978000), update 1.2.0.0 (v196608): Douze Dixièmes' Tonic engine, Nintendo SDK 20.5.17, NVN and FMOD.
+# Ported from seedds/nxnative's profile: babca361 "game: port MIO: Memories in Orbit 1.2.0.0" and f7176ceb "game: default MIO to
+# 60 fps" (upstream main 0dfd81e4, ahead of this tree). Upstream's Mac playtest reached the first 3D area (29.6 fps on an Apple
+# M6 Mac mini); the flat shading of nxnative issue #941 did not reproduce there, and a scene with active draws through that
+# variant remains unverified.
+#
+# What seedds/nxnative's profile has, and what is different here:
+# - Every row below is upstream's, word for word (identity, build hashes, memory, depth_mode zero, present_interval display,
+#   fps_target 60, the shader split), with the one row this fork adds in the graphics section.
+# - Storage buffers (this fork's row): the game keeps the whole level in storage buffers and binds views of 512 MiB and 138 MiB,
+#   and Turnip binds a storage buffer with a range of at most 128 MiB on Adreno 6xx and 7xx (Mesa's freedreno_devices.py
+#   a6xx_base / a7xx_base), so reads past the limit come back zero: the level geometry is missing (nxnative #941; the same cap
+#   is the missing geometry of MIO's PC-emulator reports on Adreno 7xx). android_sbuf_addr large has the port rewrite the
+#   shaders whose storage buffers reach that size to address them by their 64-bit device address, which no range limit caps,
+#   as Eden does for the same buffers (dm/games/README.md "android_sbuf_addr"). It needs bufferDeviceAddress, shaderInt64 and
+#   vkGetBufferDeviceAddress: the device log's "buffer device address" line says whether the driver has them, and the port
+#   log's "storage buffers by device address" line counts what the pass converted. The shaders are translated at every port,
+#   so the row takes effect at the next port; if geometry is still missing with large, try on.
+# MIO: Memories in Orbit 1.2.0.0, Tonic, Nintendo SDK 20.5.17.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	01000A001E978000
+program_id	01000A001E978000
+
+# ---- App ----
+name	MIO: Memories in Orbit
+ipa	MioMemoriesInOrbit.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v196608	1.2.0.0	main=43c1e124c31956f898a631a19723d0a8	sdk=0023a1b06130cd795f7bc4613772af0a
+package	v196608
+shader_versions	v196608
+
+# ---- Files ----
+modules	main sdk
+romfs_marker	flamby/assets.gin
+zip_store	.bank:.gin:.metallib
+
+# ---- Memory ----
+# The 5 GiB reservation gives the measured 3.14 GiB heap a 3.25 GiB region.
+mem_reserve	0x140000000
+mem_alias	0x50000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# The NPDM declares 32 MiB of system resource.
+sys_resource	0x2000000
+
+# ---- Graphics ----
+# Match the near-zero depth mode the game selects at startup.
+depth_mode	zero
+# The game requests two refreshes per frame. The shared display pacing selects one for 60 FPS.
+present_interval	display
+# The Switch runs the game at 30 (its own present interval 2); upstream's profile lifted it to 60
+# (f7176ceb). This fork holds the console's 30 instead: on an Adreno 640 the 3D areas' GPU p50 is
+# 26-46 ms, and the adaptive governor stepped 60/40/30 with that load (v0.4.0-373-gf30b070), its
+# steps showing as the dips the game feels. fps_ceiling 30 locks the governor's ladder on its 30
+# rung (one present every two ticks), and fps_target 30 moves the frame statistics' target with it.
+fps_target	30
+fps_ceiling	30
+# This fork: storage buffers by device address on Turnip (see the header). off is the default on every other profile.
+android_sbuf_addr	large
+# This fork: the game's streamed zone textures arrive by buffer → texture copies out of staging memory no
+# fence holds (see the android.tsv note), so their sources are snapshotted at the submission. The fourth
+# retest showed the zones' streams are not buffer → texture copies at all (the snapshot's line fired
+# once in a quarter hour): the row stays as the guard for the copies that do happen, and
+# android_lin_packaged below carries the streams. off is the default on every other profile.
+android_b2t_snap	on
+# This fork: the streams write each texture's bytes into its pool storage itself, and the textures are
+# single-level pitch-linear ones over zero-copy pools, whose lin_copy reads the live pool buffer when
+# the submission executes -- by then the game's staging ring has wrapped, and the late copy reads the
+# next upload's bytes into the last texture for good (the black patches that move with the camera). The
+# row takes them down the packaged path instead: the bytes uploaded at the record, re-uploaded on the
+# pages the game writes again, in submission order, so a read sees its own submission's bytes however
+# late the GPU runs (see the android.tsv note). The row here is the compiled default only: a
+# port made before it keeps the define out of its game_profile.h (a header that lacks a row is
+# a port porter/host.py accepts, ADDED_DEFINES), and the sixth retest's port (v0.4.0-377-gc2f3ecaa,
+# mio-black.log) was such a one -- lin_copy still carried the streams, the packaged uploads read
+# 0.14 MB of the window that loaded the first zones. DM_VK_LIN_PACKAGED=1 (the android.tsv env
+# row) is the gate that switches any port, env.txt's line on the device, and it takes the
+# LINEAR_RENDER_TARGET textures too. off is the default on every other profile.
+android_lin_packaged	on
+
+# ---- Shader split ----
+shader_groups	/flamby/=flamby /tonic/=tonic
+shader_note	MIO: Memories in Orbit shaders

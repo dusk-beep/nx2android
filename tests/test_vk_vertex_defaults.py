@@ -18,11 +18,15 @@ typedef struct { int type; void *next; unsigned flags; uint64_t size; unsigned u
 typedef struct { uint64_t size, alignment; uint32_t memoryTypeBits; } VkMemoryRequirements;
 typedef struct { int type; void *next; uint64_t size; unsigned memoryTypeIndex; } VkMemoryAllocateInfo;
 enum { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO=1, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO=2,
-       VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT=1, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT=2, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT=4,
-       VK_SHARING_MODE_EXCLUSIVE=0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT=1, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT=2 };
+       VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT=1, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT=2, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT=4, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT=8,
+       VK_SHARING_MODE_EXCLUSIVE=0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT=1, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT=2,
+       VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO=3 };
 #define VK_WHOLE_SIZE (~0ull)
+typedef uint64_t VkDeviceAddress;   // vk_sink_address (android_sbuf_addr): the sinks of storage buffers by device address
+typedef struct { int type; void *next; VkBuffer buffer; } VkBufferDeviceAddressInfo;
+static VkDeviceAddress vkGetBufferDeviceAddress(int dev, const VkBufferDeviceAddressInfo *q) { (void)dev; assert(q->buffer); return 0; }
 #define VKCHK(x) assert((x)==0)
-static struct { int dev; } V;
+static struct { int dev, has_bda; } V;   /* has_bda: android_sbuf_addr's storage buffers by device address */
 static unsigned buffers, allocations;
 static void *memory[8], *bound[8];
 static int vk_mem_type(unsigned bits, unsigned flags, int unused) { (void)bits; (void)flags; (void)unused; return 0; }

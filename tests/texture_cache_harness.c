@@ -46,6 +46,8 @@ static int cpu_content_tex(const tex_t *t,const vkfmt_t *f) {(void)t;(void)f;ret
 static uint64_t dirty_stamp=1;
 static uint64_t nvn_dirty_now(void) {return dirty_stamp;}
 static uint64_t pkg_hash(const uint8_t *mem,size_t size) {(void)size;return mem[0];}
+static int sparse_tex(const tex_t *t) {(void)t;return 0;}   /* the packaged-path patch's vk_tex_: never sparse here */
+static void pkg_protect_only(vkimg_t *im,const tex_t *t) {(void)im;(void)t;}   /* its pkg_protect_only: a GPU-drawn image keeps its drawing */
 static void pkg_upload(vkimg_t *im,const tex_t *t,const vkfmt_t *f,int track_writes) {
     (void)f;uploads++;im->content=t->mem[0];
     if (!track_writes) return;

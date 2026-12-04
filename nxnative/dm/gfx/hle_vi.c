@@ -54,9 +54,41 @@ uint64_t dm_nvn_frame_count(void);
 HLE_FORCE("_ZN2nn2vi20GetLatestFrameNumberEPmPKNS0_5LayerE", "the layer's latest frame number: the frames presented so far", Result, h_vi_FrameNo, uint64_t *out, const void *layer) {
     (void)layer; *out = dm_nvn_frame_count(); return RES_OK;
 }
-HLE_FORCE("_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", "the layer's frame history: none kept, 0 entries", int, h_vi_FrameHist, void *out, int n, const void *layer) {
-    (void)out; (void)layer; static int once; if (!once++) LOG("vi::ListFrameHistory (%d entries asked): the host keeps no frame history, 0 returned", n);
-    return 0;
+// The layer's frame history: the last 8 frames presented, newest first, each with whether it reached the screen. Unreal Engine 4 / 5's Switch RHI tracks its flips by it: its
+// "Viewport Thread" waits for each vsync, asks how many entries there are (a null buffer: the SDK answers 8, the history's size), reads the 40-byte FrameInfo entries and takes the
+// first one shown as the latest flip, which completes the frame-end fences that wait for the swap chain (r.GTSyncType 2, FFrameEndSync). With no history no flip ever came, and the
+// first FlushRenderingCommands, which waits for every fence, waited for ever right after the logo movie: the game thread polled its fence each millisecond, nothing was presented
+// again, and its own watchdog aborted it about 120 s in (ENDER MAGNOLIA: Bloom in the Mist, Unreal Engine 5.4.4). Upstream's fix (51cc8bce, Minecraft Dungeons II) records presents
+// at the Mac host's present queue; this backport records a frame the first time the game asks about it, which the Viewport Thread does after every vsync, and counts it shown one
+// 60 Hz vsync later, so no present queue of the fork's Android host is involved. FrameInfo as the SDK fills it: status (2 shown with a present time, 1 queued and not shown yet),
+// frame number (the numbering of GetLatestFrameNumber), the queue tick and the present tick twice. Ticks are in the Switch's 19.2 MHz system counter (as guest_ticks in hle_os.c;
+// the Switch 2 SDKs' 31.25 MHz is upstream's dm_sdk_ounce case, which this fork predates).
+#include <pthread.h>
+#define VFH 8
+typedef struct { uint64_t frame, queued_ns, seen_ns; } vfh_ent;
+static vfh_ent g_vfh[VFH]; static pthread_mutex_t g_vfh_mu = PTHREAD_MUTEX_INITIALIZER;
+void dm_vi_frame_queued(uint64_t frame) {   // nvnQueuePresentTexture can record each present here as it happens (upstream 51cc8bce's hook, hle_nvn.c); the catch-up below covers a host that does not
+    pthread_mutex_lock(&g_vfh_mu); g_vfh[frame % VFH] = (vfh_ent){frame, guest_ns(), 0}; pthread_mutex_unlock(&g_vfh_mu);
+}
+static uint64_t vfh_ticks(uint64_t ns) { return ns * 12 / 625; }
+HLE_FORCE("_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", "the layer's frame history: the last 8 presents, newest first, a frame shown one vsync after it was asked about", int, h_vi_FrameHist, void *out, int n, const void *layer) {
+    (void)layer;
+    uint64_t gnow = guest_ns(), latest = dm_nvn_frame_count();
+    pthread_mutex_lock(&g_vfh_mu);
+    for (uint64_t f = latest; f > 0 && latest - f < VFH; f--)   // catch up on frames no hook recorded, the first time the game asks about them
+        if (g_vfh[f % VFH].frame != f) g_vfh[f % VFH] = (vfh_ent){f, gnow, 0};
+    if (!out || n <= 0) { pthread_mutex_unlock(&g_vfh_mu); return VFH; }   // a null buffer asks the history's size (the SDK answers 8)
+    int k = 0;
+    for (uint64_t f = latest; f > 0 && latest - f < VFH && k < n; f--) {
+        vfh_ent *e = &g_vfh[f % VFH]; if (e->frame != f) continue;
+        uint64_t shown = 0;
+        if (gnow > e->queued_ns + 16666666) { if (!e->seen_ns) e->seen_ns = gnow; shown = e->seen_ns; }   // one 60 Hz vsync after the game first asked about it
+        uint64_t *o = (uint64_t *)out + 5 * k++;
+        o[0] = shown ? 2 : 1; o[1] = f; o[2] = vfh_ticks(e->queued_ns); o[3] = o[4] = shown ? vfh_ticks(shown) : 0;
+    }
+    pthread_mutex_unlock(&g_vfh_mu);
+    static int once; if (k && !once++) LOG("vi::ListFrameHistory: %d of the last %d presents returned (up to frame %llu)", k, VFH, (unsigned long long)latest);
+    return k;
 }
 // Rhythm Heaven Groove (SDK 21) asks for the built-in panel's identity at start (main+0xa9a4); the SDK's version calls through the vi service object the host never made (SIGSEGV at +0x20).
 //   The game reads a u32 kind and, when it is 2 or more, 0x14 more bytes that it hands on; any other answer makes it hand on zeros. The host has no panel: an all-zero identifier, kind 0
