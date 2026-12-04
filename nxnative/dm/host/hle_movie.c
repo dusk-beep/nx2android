@@ -187,7 +187,8 @@ static void md_defer_body(void *arg) {
 int dm_core_peer_busy(uint32_t *handle, int *prio);
 int dm_yield_to_core_peers(unsigned max_us);
 static int md_trace_all(void);
-static void movie_ring_wait(const uint64_t *regs) {
+static void movie_ring_wait(uint64_t *regs, int param) {
+    (void)param;   // the gate number names no register
     const volatile uint64_t *pending = (const volatile uint64_t *)(regs[19] + 0x370);
     uint64_t t0 = now_ns(); unsigned long long p0 = (unsigned long long)*pending; int left = 0;
     while (*pending) {

@@ -240,3 +240,23 @@ HLE_FORCE("_ZN2nn2os17FreeAddressRegionEm", "passed straight to the SDK; the reg
     pthread_mutex_unlock(&g_ar_mu);
     return r;
 }
+// ---- Unreal's engine region ----
+// Unreal Engine 4 / 5's nninitStartup reserves one address region for the engine, which the engine hands out itself: 62 GB by default (16 GB in Unreal Engine 4.18), made for the
+// Switch's 64 GB alias region. The rewriter's gate on the store of its size right before the reservation (dm/tools/ue_region.py, in any Unreal main, without a build ID) gives it
+// what the alias region has room for, as StandardAllocator::Initialize above: the size variable (the register the gate number names) and the request (x1) both take it, so the
+// engine lays the region out from the size it got. A workaround for the device's address space, not the game: with room for the request (the Switch's 64 GB) nothing changes
+// (ENDER MAGNOLIA: Bloom in the Mist 1.1.1, Unreal Engine 5.4.4: the region was refused (0x1803) and nninitStartup reached Break, and the port's on-device Oodle decode died with it)
+static uint64_t ue_alias_room(void) {
+    uint8_t *al; size_t ac; uint64_t mapped; svc_alias_range(&al, &ac, &mapped);
+    pthread_mutex_lock(&g_ar_mu); uint64_t used = g_ar_bytes; pthread_mutex_unlock(&g_ar_mu);
+    uint64_t keep = used + 0x3e00000 + 0x10000000;   // the regions made so far, the SDK's 62 MB node area and 256 MB for regions made later, in 32 MB steps
+    return ac > keep ? (ac - keep) & ~(uint64_t)0x1ffffff : 0;
+}
+static void ue_region(uint64_t *r, int param) {
+    if (param < 1 || param > 28 || param == 18) return;   // x18 is not written back (entry.S)
+    uint64_t cap = ue_alias_room();
+    if (!cap || r[param] <= cap) return;
+    LOG("[mem] Unreal's engine region: %.2f GB asked, %.2f GB of address space, what the alias region has room for", r[param] / 1073741824.0, cap / 1073741824.0);
+    r[param] = r[1] = cap;
+}
+__attribute__((constructor)) static void ue_region_gate(void) { gate_obs_set(OBS_UE_REGION, ue_region); }
