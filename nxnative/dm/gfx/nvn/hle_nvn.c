@@ -2636,8 +2636,11 @@ NVN(nvnCommandBufferDrawArraysInstanced, void, NVNcommandBuffer *c, NVNdrawPrimi
 // Indirect, as DrawArraysIndirect: the record at ind is read by the GPU (nvn_mtl.m draw)
 // Indirect-count multi-draws (Monster Hunter Rise's GPU-driven scene: compute culling writes the draw records and a u32 count, then up to max draws are made from them; 1–49 per call,
 // stride 20, the records and counts in its sparse virtual pool). Metal has no draw count read by the GPU, so each multi-draw becomes max ordinary indirect draws that carry the count's address
-// and their index; the replay masks their records on the GPU, zeros past the count (nvn_mtl.m mdx_run; Vulkan: one draw with a count at the group's first, gfx_vk_exec.c mdi_group). Both used to be empty, and the whole scene stayed undrawn
-enum { MDI_MAX = 1024 };
+// and their index; the replay masks their records on the GPU, zeros past the count (nvn_mtl.m mdx_run; Vulkan: one draw with a count at the group's first, gfx_vk_exec.c mdi_group). Both used to be empty, and the whole scene stayed undrawn.
+// MIO: Memories in Orbit draws its whole level this way, in calls of up to 4,594 and 8,192 draws (nxnative issue #941): the maximum was 1,024, and every draw past it was never made
+// (most of the level geometry was missing). A call is one record per possible draw (72 bytes), so 65,536 is 4.7 MB of command records at the very most, in host-lent segments when the
+// game's own command memory runs short (cmd_alloc_keep); the Vulkan replay draws a group as one vkCmdDraw*IndirectCount whatever its size (the limit it honours is maxDrawIndirectCount)
+enum { MDI_MAX = 65536 };
 NVN(nvnCommandBufferMultiDrawElementsIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, NVNbufferAddress ib, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
     if (max > MDI_MAX) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, MDI_MAX); max = MDI_MAX; }
     for (int i = 0; i < max; i++) rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, ib, ind + (uint64_t)i * (uint64_t)stride, cnt, i, max, (int)stride});
