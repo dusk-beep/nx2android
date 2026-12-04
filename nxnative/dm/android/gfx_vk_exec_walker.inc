@@ -183,6 +183,7 @@ static void exec_ops(const uint8_t *p) {
         case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_depth_clamp *)a)->on; break;
         case OP_RAST_DISCARD: S.rast_discard = ((const p_rast_discard *)a)->on; break;
         case OP_PRIM_RESTART: S.prim_restart = ((const p_prim_restart *)a)->on; break;
+        case OP_PROVOKING_VERTEX: S.prov_last = ((const p_provoking_vertex *)a)->last; break;
         case OP_DRAW: { if (g_rc_skip) break; p_draw t; const p_draw *d = draw_rec(a, h.size, &t); uint64_t before = g_vkst.draws; draw(d);
             int drawn = g_vkst.draws != before; if (!drawn) vk_oq_draw_skipped();   // whichever path left the draw out: what is not measured reads as visible
             pixel_history_record(3, g_draw_i - 1, drawn, d->count, d->instances, 0, d->first); break; }
