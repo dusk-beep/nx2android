@@ -255,7 +255,8 @@ def classify(stage, b, res):
     e.update(kind='?'); return e
 
 # Binary reflection (dm/android/gfx_vk.h dmsv_refl / dmsv_bind): header {u32 nbind, u32 c1_len, u32 local[3]}, nbind × 20-byte bindings, then c1.
-# binding: u8 kind, u8 desc (descriptor type), u8 dim (SPIR-V Dim, 0xff none), u8 flags (1 arrayed, 2 multisampled, 4 written), u16 binding, u16 count,
+# binding: u8 kind, u8 desc (descriptor type), u8 dim (SPIR-V Dim, 0xff none), u8 flags (1 arrayed, 2 multisampled, 4 written, 8 fetch1d, 16 storage buffer
+#          by device address: its descriptor is the 32-byte block {u64 address; u64 size; u64 read_sink; u64 write_sink}, spv_sbuf_addr.py), u16 binding, u16 count,
 #          i16 reg, u8 samp (sampler source), u8 fmt (SPIR-V image format), i32 off, i32 samp_arg
 KIND = {'support': 0, 'cbuf': 1, 'c1': 2, 'drvcb': 3, 'sbuf': 4, 'ubo_ptr': 5, 'sbuf_ubo': 6, 'tex': 7, 'tbuf': 8, 'img': 9, 'img_tbuf': 10, 'tex_c2a': 11,
         'tex_ubo': 12, 'tbuf_ubo': 13, 'img_ubo': 14, 'texd': 15, 'sampd': 16, '?': 255}
@@ -274,7 +275,7 @@ def refl_bin(binds, c1, local):
         elif e.get('samp') is not None: samp, sarg = SAMP_SLOT, e['samp']
         elif e.get('samp_id') is not None: samp, sarg = SAMP_ID, e['samp_id']
         elif e.get('samp_ubo'): samp, sarg = SAMP_UBO, e['samp_ubo'][0] | e['samp_ubo'][1] << 8
-        flags = (1 if e.get('arrayed') else 0) | (2 if e.get('ms') else 0) | (4 if e.get('rw') else 0) | (8 if e.get('fetch1d') else 0)
+        flags = (1 if e.get('arrayed') else 0) | (2 if e.get('ms') else 0) | (4 if e.get('rw') else 0) | (8 if e.get('fetch1d') else 0) | (16 if e.get('addr') else 0)
         out.append(struct.pack('<BBBBHHhBBii', kind, DESC.get(e['type'], 255), 0xff if e.get('dim') is None else e['dim'], flags, e['binding'], e['count'],
                                reg, samp, e.get('fmt') or 0, off, sarg))
     return b''.join(out) + bytes(c1)
@@ -410,6 +411,8 @@ def _final_one(item):
         shader_products.validate_bindings(binds, res)
         if remap: spv = remap_handles(spv, *remap)
         cl = [classify(st, b, res) for b in binds]
+        why = None
+        if GAME.get('android_sbuf_addr', 'off') != 'off': spv, cl, why = sbuf_addr(spv, cl, GAME.get('android_sbuf_addr'), st)
         # header words 2-4: a compute shader's local size; a vertex shader's input locations (all, signed int, unsigned int); a pixel shader's output locations
         hdr3 = (local or local_hint or [1, 1, 1]) if st == 'cs' else io[1] if st == 'vs' else io[3] if st == 'ps' else [0, 0, 0]
         path = os.path.join(_FINAL_W, k + '.spv')
@@ -417,9 +420,24 @@ def _final_one(item):
             path = os.path.join(_FINAL_W, k + '.bundle.spv')
             with open(path + '.partial', 'wb') as f: f.write(spv)
             os.replace(path + '.partial', path)
-        return key16, (st, k, cl, refl_bin(cl, c1, hdr3), path), None
+        return key16, (st, k, cl, refl_bin(cl, c1, hdr3), path, why), None
     except Exception as e:
         return key16, None, str(e)
+
+def sbuf_addr(spv, cl, mode, stage):
+    """The storage buffers the profile asks for (android_sbuf_addr), read and written through their device address instead of a descriptor
+    (spv_sbuf_addr.py): for devices whose storage buffer range a game's buffers exceed (Turnip on Adreno 6xx / 7xx: 128 MiB). The module, the classified
+    bindings (a converted one is bound as the uniform block holding its address: kind unchanged, desc ubo, flag 16), and when the module keeps its
+    descriptors, the reason. `on`: every storage buffer; `large`: those declared with 128 MiB or more (a runtime array is not sized: converted).
+    A geometry shader keeps its descriptors: the host splits one by following its storage buffer access chains (gfx_vk_gs_split.c)"""
+    import spv_sbuf_addr
+    if stage == 'gs': return spv, cl, 'a geometry shader, which the host splits by its storage buffer access chains'
+    want = {(e['set'], e['binding']) for e in cl if e['type'] == 'ssbo' and e['kind'] in ('sbuf', 'ubo_ptr', 'sbuf_ubo')}
+    if not want: return spv, cl, None
+    spv, done, why = spv_sbuf_addr.lower(spv, want, spv_sbuf_addr.ADRENO_RANGE if mode == 'large' else 0)
+    for e in cl:
+        if (e['set'], e['binding']) in done: e['addr'] = True; e['type'] = 'ubo'
+    return spv, cl, None if done else why
 
 def final_map(items, J, w):
     """The per-shader end of the build over forked children (forkpool.py: Android has no /dev/shm for a pool's semaphores),
@@ -565,6 +583,9 @@ def main():
         for ln in r.stderr.splitlines():
             if ln.strip(): errs[ln.strip()[:120]] += 1
     entries, fails, failed = [], collections.Counter(), []
+    addr_mode = GAME.get('android_sbuf_addr', 'off')
+    if addr_mode not in ('off', 'on', 'large'): raise SystemExit(f'android_sbuf_addr: unknown value {addr_mode!r} (off, on, large)')
+    addr_done, addr_kept = 0, collections.Counter()
     expected = [[f'{gs_var[k] if k in gs_var else int(k, 16):016x}', STAGES[stages[k]]] for k in keys]
     if len({k for k, _ in expected}) != len(expected): raise ValueError('shader keys collide with geometry variants')
     # The parity passes and the reflection are pure Python, per shader: over the whole set they cost minutes on a phone's
@@ -579,8 +600,10 @@ def main():
             fails[err] += 1
             print(f'[RED] {failed[-1][0]}: {err}', flush=True)
             continue
-        st, k, cl, refl, spv_path = got
+        st, k, cl, refl, spv_path, why = got
         for e in cl: kinds_all[e['kind']] += 1
+        if any(e.get('addr') for e in cl): addr_done += 1
+        if why: addr_kept[why] += 1
         entries.append((key16, STAGES.get(st, 0), Path(spv_path), refl))
     # The validated modules are already on disk. Do not retain their aggregate
     # SPIR-V or the source packs/jobs while dmsv compresses bounded batches.
@@ -599,5 +622,8 @@ def main():
     print(f'{len(entries)} of {len(keys)} shaders → {a.out} ({os.path.getsize(a.out) / 2**20:.1f} MB, version {ver}: SPIR-V {raw / 2**20:.1f} MB'
           f'{f", {stored / 2**20:.1f} MB compressed" if ver > 1 else ""}); failed: {dict(fails)}; binding kinds: {dict(kinds_all)}')
     for e, n in errs.most_common(8): print(f'  translator: {n:5d}  {e}')
+    if addr_mode != 'off':
+        print(f'storage buffers by device address (android_sbuf_addr {addr_mode}): {addr_done:,} shaders converted, {sum(addr_kept.values()):,} keep their descriptors'
+              + (f': {dict(addr_kept)}' if addr_kept else '') + '; the device needs bufferDeviceAddress and shaderInt64')
 
 main()

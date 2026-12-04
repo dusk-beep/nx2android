@@ -42,7 +42,7 @@
     X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkResetQueryPool) \
     X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) \
     X(vkCmdBindTransformFeedbackBuffersEXT) X(vkCmdBeginTransformFeedbackEXT) X(vkCmdEndTransformFeedbackEXT) X(vkCmdDrawIndirectByteCountEXT) X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirectCount) \
-    X(vkGetRefreshCycleDurationGOOGLE) X(vkGetPastPresentationTimingGOOGLE)
+    X(vkGetRefreshCycleDurationGOOGLE) X(vkGetPastPresentationTimingGOOGLE) X(vkGetBufferDeviceAddress)
 #define VK_DECL(f) extern PFN_##f f;
 VK_FNS(VK_DECL) VK_DEV_FNS(VK_DECL)
 
@@ -164,6 +164,9 @@ void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im);   // first use: transition
 // ---- shaders (gfx_vk_shader.c) ----
 enum { RK_SUPPORT, RK_CBUF, RK_C1, RK_DRV, RK_SBUF, RK_UBO_PTR, RK_SBUF_UBO, RK_TEX, RK_TBUF, RK_IMG, RK_IMG_TBUF, RK_TEX_C2A, RK_TEX_UBO, RK_TBUF_UBO, RK_IMG_UBO, RK_TEXD, RK_SAMPD, RK_UNKNOWN = 255 };
 enum { RD_UBO, RD_SSBO, RD_SAMPLED, RD_STORAGE, RD_TBUF, RD_STORAGE_TBUF, RD_IMAGE, RD_SAMPLER };
+// dmsv_bind flags: 1 arrayed, 2 multisampled, 4 written, 8 fetch1d, and 16 (BF_SBUF_ADDR): a storage buffer the shader addresses by its device address (android/tools/spv_sbuf_addr.py,
+// for buffers above the device's storage buffer range); its descriptor is the uniform block { u64 address; u64 size; u64 read_sink; u64 write_sink; } (gfx_vk_exec_descriptors.inc)
+#define BF_SBUF_ADDR 16
 enum { RS_NONE, RS_TEX, RS_SLOT, RS_ID, RS_UBO };
 typedef struct __attribute__((packed)) { uint8_t kind, desc, dim, flags; uint16_t binding, count; int16_t reg; uint8_t samp, fmt; int32_t off, samp_arg; } dmsv_bind;
 _Static_assert(sizeof(dmsv_bind) == 20, "dmsv_bind");
@@ -194,6 +197,7 @@ int vk_shader_gs_split_ready(vkshader_t *s); // both modules exist before either
 void vk_shaders_open(const char *path);
 VkBuffer vk_support_buffer(void);
 VkBuffer vk_zero_buffer(void);
+VkDeviceAddress vk_sink_address(int write);   // where an access of a storage buffer by device address lands outside the bound range: 0 the read sink, 1 the write sink (dmsv_bind flags BF_SBUF_ADDR)
 VkBuffer vk_default_attribute_buffer(void);
 
 // ---- replay (gfx_vk_exec.c) ----
