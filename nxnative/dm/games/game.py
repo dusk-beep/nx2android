@@ -164,6 +164,8 @@ def header(g):
     if ok not in ('on', 'off'): sys.exit(f'{g.id}: order_keep must be on or off: {ok}')
     t2r = g.get('android_tbuf_2d_row', 'off')   # Android: a 2D texture bound in a texture buffer slot is read as its row 0 (gfx_vk_tex.c vk_tex_row_view): on / off
     if t2r not in ('on', 'off'): sys.exit(f'{g.id}: android_tbuf_2d_row must be on or off: {t2r}')
+    sba = g.get('android_sbuf_addr', 'off')   # Android: storage buffers read and written through their device address (android/tools/spv_sbuf_addr.py): off / large / on
+    if sba not in ('off', 'on', 'large'): sys.exit(f'{g.id}: android_sbuf_addr must be off, large or on: {sba}')
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
     svs = g.get('small_vpool_sparse', 'off')   # virtual pools no larger than the application pool get their own range and may become sparse at the first mapping (hle_nvn.c vpool_reserve): on / off

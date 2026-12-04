@@ -399,6 +399,32 @@ static int sparse_sbuf_desc(uint64_t a, uint64_t n, VkDescriptorBufferInfo *bi) 
     g_sparse_sbuf[k] = (typeof(g_sparse_sbuf[0])){base, size, g_set_epoch, gen, buf, off};
     *bi = (VkDescriptorBufferInfo){buf, off, size}; return 1;
 }
+// A storage buffer by device address (dmsv_bind flags BF_SBUF_ADDR; android/tools/spv_sbuf_addr.py): its descriptor is the 32-byte block the shader takes the buffer's
+// address and size from, { u64 address; u64 size; u64 read_sink; u64 write_sink; }, for the range bi names (from the 256-byte boundary the shader counts from; the
+// zero buffer: nothing bound, so address 0 and size 0, and every access goes to a sink). One block per bind and submission: a set of an earlier submission of the same
+// frame still reads the one it was given, so a block is never written again. The same bind of the same submission finds its block again, so a set built again for
+// it is identical to the last, and the set caches still hit
+static void sbuf_addr_block(VkDescriptorBufferInfo *bi) {
+    if (!V.has_bda) {   // the shader cannot run as built: said once
+        VKRED_ONCE(179, "a storage buffer by device address on a device without buffer device address and 64-bit integers: bound as a storage buffer, its accesses are not defined");
+        return; }
+    VkDeviceAddress address = 0; VkDeviceSize size = 0;
+    if (bi->buffer != vk_zero_buffer()) {
+        VkBufferDeviceAddressInfo q = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, bi->buffer};
+        address = vkGetBufferDeviceAddress(V.dev, &q) + bi->offset; size = bi->range;
+    }
+    if (address & 15)   // the shader's accesses promise the Vulkan rules an alignment of up to 16 bytes (Aligned on each): a device address is a buffer's, plus a multiple of 256
+        VKRED_ONCE(180, "a storage buffer by device address at an address that is not a multiple of 16 (%#llx): what its shader's accesses give is not defined", (unsigned long long)address);
+    enum { SBUF_ADDR_CACHE = 1024 };
+    static struct { VkDeviceAddress a; VkDeviceSize n; uint64_t epoch; VkBuffer buf; VkDeviceSize off; } c[SBUF_ADDR_CACHE];
+    unsigned k = (unsigned)(address >> 8 ^ address >> 40 ^ size >> 7) & (SBUF_ADDR_CACHE - 1);
+    if (c[k].a == address && c[k].n == size && c[k].epoch == g_set_epoch && c[k].buf) { *bi = (VkDescriptorBufferInfo){c[k].buf, c[k].off, 32}; return; }
+    VkDeviceSize al = V.props.limits.minUniformBufferOffsetAlignment < 16 ? 16 : V.props.limits.minUniformBufferOffsetAlignment;
+    VkBuffer buf; VkDeviceSize off; uint8_t *p = vk_scratch(32, al, &buf, &off);
+    *(uint64_t *)(p + 0) = address; *(uint64_t *)(p + 8) = size; *(uint64_t *)(p + 16) = vk_sink_address(0); *(uint64_t *)(p + 24) = vk_sink_address(1);
+    c[k] = (typeof(c[0])){address, size, g_set_epoch, buf, off};
+    *bi = (VkDescriptorBufferInfo){buf, off, 32};
+}
 static uint64_t g_verify_n, g_verify_slot_bad, g_verify_bad;   // DM_VK_X_SETVERIFY checks: made, slot descriptors differing, anything differing
 static uint64_t g_verify_dofs[8];   // DM_VK_X_SETVERIFY: dynamic offsets that differ from the memo's, by binding kind (1 constant buffer, 3 driver segment)
 static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, const VkDescriptorBufferInfo *cbd) {   // cbd: the stage's constant buffer descriptors by binding (stage_set), or NULL
@@ -558,13 +584,14 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             if (p) { buf = p->buf; off = a - p->lo; if (n && off + n > p->hi - p->lo && p->hi < p->end) vk_cross(1, a, n, p); if (!n || off + n > p->hi - p->lo) n = p->hi - p->lo - off;
                 // bound from the 256-byte boundary below it, the boundary the translator offsets every access from (shader_vk.py SB_ALIGN; a multiple of any device's minimum alignment)
                 const VkDeviceSize al = SB_ALIGN; if (V.props.limits.minStorageBufferOffsetAlignment > al) VKRED_ONCE(41, "storage buffer alignment %llu above %llu", (unsigned long long)V.props.limits.minStorageBufferOffsetAlignment, (unsigned long long)al);
-                if (n + off % al > V.props.limits.maxStorageBufferRange)   // above the device's limit: Vulkan gives no rule for such a bind (Turnip on Adreno 6xx / 7xx: 128 MiB; MIO: Memories in Orbit binds 512 MiB views, reads past the limit come back 0 there)
+                if (!(b->flags & BF_SBUF_ADDR) && n + off % al > V.props.limits.maxStorageBufferRange)   // above the device's limit: Vulkan gives no rule for such a bind (Turnip on Adreno 6xx / 7xx: 128 MiB; MIO: Memories in Orbit binds 512 MiB views, reads past the limit come back 0 there); a buffer by device address (sbuf_addr_block) is not bound by range
                     VKRED_ONCE(178, "storage buffer range %llu above the device limit %llu (stage %d, guest address %#llx): bound as the game bound it, what reads past the limit give is the driver's to answer",
                                (unsigned long long)(n + off % al), (unsigned long long)V.props.limits.maxStorageBufferRange, st, (unsigned long long)guest_a);
                 bi[nw] = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};
                 if (st == 5 && b->kind != RK_UBO_PTR) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }   // a dispatch's storage buffers: taken as written
             } else if (b->kind == RK_SBUF && st != 5 && !shader_wmem(s) && sparse_sbuf_desc(guest_a, n, &bi[nw])) { /* read-only sparse storage: snapshot into this submission */ }
             else bi[nw] = (VkDescriptorBufferInfo){vk_zero_buffer(), 0, 65536};
+            if (b->flags & BF_SBUF_ADDR) sbuf_addr_block(&bi[nw]);   // the shader takes this buffer's address and size from a block, not a storage buffer descriptor
             break; }
         case RK_TEX: case RK_TEX_UBO: case RK_TEX_C2A: {
             int cnt = b->count ? b->count : 32;
