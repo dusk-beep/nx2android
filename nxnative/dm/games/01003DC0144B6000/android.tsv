@@ -18,4 +18,5 @@
 # CPU's write (The Great Ace Attorney Chronicles' remedy). Verify on the next run: "[nvn] texture ... is CPU-written" lines while a scene loads, and the world drawn; if it is still
 # black, DM_VK_LOG_UPLOADS=1 and DM_VK_TEXBIND=all name what the composite samples, and tex_cpu_uncached is the next row to try.
 status	experimental
+package	org.nx2a.outerwilds
 orientation	landscape
