@@ -63,3 +63,11 @@ env	DM_VK_ZEROCOPY_MAX_MB=600
 # per frame now, and the sync keeps to the dirtied 64 KB blocks of the geometry the game wrote at
 # load. Not yet measured on a device with the per-bind record.
 env	DM_VK_POOL_READBACK_RANGES=1
+# DM_NVN_MDI_MAX=8192: the game's GPU-driven scene draws through indirect-count multi-draws of up
+# to 8,192 draws, and the host's 1,024 cap made every draw past the first 1,024 -- most of the
+# level ("[RED] indirect-count multi-draw of up to 8192 draws: only the first 1024 are made",
+# nxnative #941; upstream #1062's c7ba23d records a call above the cap as one range the GPU
+# replay masks in batches, which this host's replay has no path for yet, so the row raises the
+# cap per game instead, the same recording the early builds of this game ran). The counts are
+# read by the GPU, so the extra records draw nothing past them.
+env	DM_NVN_MDI_MAX=8192

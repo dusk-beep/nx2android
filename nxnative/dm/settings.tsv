@@ -125,6 +125,7 @@ DM_NVN_LAZY_CLEAR	str		debug,ios	?	nvn_mtl.m
 DM_NVN_LOADPROBE	str		debug,ios	?	nvn_mtl.m	
 DM_NVN_LOG	str		debug	?	hle_nvn.c	
 DM_NVN_MAGSCAN	str		debug,ios	?	nvn_mtl.m	
+DM_NVN_MDI_MAX	int	1024	profile	start	hle_nvn.c	the indirect-count multi-draw cap: one record per possible draw is recorded, so the cap keeps the recording sane; a game whose GPU-driven scene draws more raises it in its profile (upstream, a call above the cap is one range the GPU replay masks in batches instead: c7ba23d)
 DM_NVN_PASSDUMP	str		debug,ios	?	nvn_mtl.m	
 DM_NVN_PASSDUMP_ALL	str		debug,ios	?	nvn_mtl.m	Record on every new encode (otherwise only the first time per pass per stage)
 DM_NVN_PASSGPU	str		debug,ios	?	nvn_mtl.m	

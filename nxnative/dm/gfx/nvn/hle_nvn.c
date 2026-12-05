@@ -2701,13 +2701,16 @@ NVN(nvnCommandBufferDrawArraysInstanced, void, NVNcommandBuffer *c, NVNdrawPrimi
 // Indirect-count multi-draws (Monster Hunter Rise's GPU-driven scene: compute culling writes the draw records and a u32 count, then up to max draws are made from them; 1–49 per call,
 // stride 20, the records and counts in its sparse virtual pool). Metal has no draw count read by the GPU, so each multi-draw becomes max ordinary indirect draws that carry the count's address
 // and their index; the replay masks their records on the GPU, zeros past the count (nvn_mtl.m mdx_run; Vulkan: one draw with a count at the group's first, gfx_vk_exec.c mdi_group). Both used to be empty, and the whole scene stayed undrawn
-enum { MDI_MAX = 1024 };
+// The 1,024 cap cut MIO's GPU-driven scene at the knee (maxima 8,192 and 4,594 draws: every draw past the first 1,024 was never made, most of the level; nxnative #941, #1062), which upstream
+// answers by recording a call above the cap as one range the GPU replay masks in batches (c7ba23d). This host's replay has no such path yet, so DM_NVN_MDI_MAX=<n> (an android.tsv env row; at most
+// 65,536) raises the cap per game instead: the same recording the early MIO builds ran. Calls of up to 1,024 keep their per-draw records on every game
+static int mdi_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MDI_MAX"); v = e && atoi(e) > 0 ? atoi(e) : 1024; if (v > 65536) v = 65536; } return v; }
 NVN(nvnCommandBufferMultiDrawElementsIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, NVNbufferAddress ib, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
-    if (max > MDI_MAX) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, MDI_MAX); max = MDI_MAX; }
+    int mm = mdi_max(); if (max > mm) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, mm); max = mm; }
     for (int i = 0; i < max; i++) rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, ib, ind + (uint64_t)i * (uint64_t)stride, cnt, i, max, (int)stride});
 }
 NVN(nvnCommandBufferMultiDrawArraysIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
-    if (max > MDI_MAX) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, MDI_MAX); max = MDI_MAX; }
+    int mm = mdi_max(); if (max > mm) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, mm); max = mm; }
     for (int i = 0; i < max; i++) rec_draw(c, (p_draw){pr, 0, 0, 1, 0, ind + (uint64_t)i * (uint64_t)stride, cnt, i, max, (int)stride});
 }
 // Whether the host can read n bytes at a guest address: outside a sparse virtual pool always; inside one only where pages are mapped (nvn_mtl.m reads multi-draw counts there)
