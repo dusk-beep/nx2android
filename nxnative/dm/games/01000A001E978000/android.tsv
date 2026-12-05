@@ -1,0 +1,27 @@
+# MIO: Memories in Orbit on Android (Douze Dixièmes' Tonic engine, NVN; update 1.2.0.0, v196608).
+# Ported from seedds/nxnative's profile (babca361, f7176ceb). The renderer is GPU-driven, a visibility
+# buffer over indirect-count multi-draws whose whole level lives in storage buffers, so on Turnip it
+# needs game.tsv's android_sbuf_addr large: without it, on an Adreno 6xx phone the game plays with
+# most level geometry missing, the reads past Turnip's 128 MiB storage-buffer range coming back zero
+# (nxnative #941; Adreno 7xx PC-emulator reports of the same missing geometry have the same cap).
+# The 60 fps target and present_interval display are upstream's: the adaptive pacing (the default)
+# follows them and steps 60/40/30 with the load; DM_FPS_TARGET=30 in env.txt holds 30.
+#
+# On Android (Xiaomi M2102J20SI, Snapdragon 855, Adreno 640, Android 13, Mesa Turnip 27.0.0-devel
+# through adrenotools):
+# - 2026-12-04, this game ported before this profile (a provisional game.tsv with the same memory
+#   rows and android_sbuf_addr off): the game boots and plays, and the level geometry is missing
+#   past Turnip's 128 MiB storage-buffer range. The runs with the row above are not yet measured
+#   on a device.
+status	experimental
+tested	v196608 Xiaomi M2102J20SI (Snapdragon 855, Adreno 640, Android 13, Turnip)
+orientation	landscape
+# Handheld (1280x720) on first launch, the game's own handheld mode; the pause menu's Game tab
+# switches to docked (1920x1080), which has 2.25 times the pixels and the visibility-buffer
+# renderer with them.
+setting	docked=0
+# DM_VK_X_FENCES=1: on Turnip every submission that signals the timeline semaphore blocks in
+# vkQueueSubmit until the previous one has finished on the GPU, which has lost the device mid-run
+# on other games on this phone (settings.tsv DM_VK_X_FENCES; the same row as 01003AF0200B0000 and
+# 010055D009F78000). Not measured on this game.
+env	DM_VK_X_FENCES=1
