@@ -267,7 +267,7 @@ def halves(m, out, chosen, pointee, result=None, value=None):
     the id of what is stored). Each half carries the Aligned operand the Vulkan rules ask for"""
     u32, u64 = m.ty(OP_TYPE_INT, 32, 0), m.ty(OP_TYPE_INT, 64, 0)
     half = m.ty(OP_TYPE_POINTER, SC_PHYSICAL, u32)
-    aligned = (2 | 4 << 16,)   # the memory operand: Aligned 4
+    aligned = (2, 4)   # the memory operands: the Aligned mask word, then its literal, the alignment
     p0 = m.value(out, OP_CONVERT_U_TO_PTR, half, chosen)
     p1 = m.value(out, OP_CONVERT_U_TO_PTR, half, m.value(out, OP_I_ADD, u64, chosen, m.constant(u64, 4, 64)))
     if result is not None:
@@ -281,7 +281,7 @@ def halves(m, out, chosen, pointee, result=None, value=None):
     if pointee != u64: value = m.value(out, OP_BITCAST, u64, value)
     low = m.value(out, OP_U_CONVERT, u32, value)
     high = m.value(out, OP_U_CONVERT, u32, m.value(out, OP_SHIFT_LEFT_LOGICAL, u64, value, m.constant(u64, 32, 64)))
-    out.append([4 << 16 | OP_STORE, p0, low, *aligned]); out.append([4 << 16 | OP_STORE, p1, high, *aligned])
+    out.append([5 << 16 | OP_STORE, p0, low, *aligned]); out.append([5 << 16 | OP_STORE, p1, high, *aligned])
 
 
 def lower(data, want, min_bytes=0):
@@ -334,7 +334,7 @@ def _rewrite(m, bufs):
                 raise Unsupported('a storage buffer access whose offset and strides cannot promise the alignment the Vulkan rules ask for')
             y = list(x)
             y[at] = m.value(out, OP_CONVERT_U_TO_PTR, m.ty(OP_TYPE_POINTER, SC_PHYSICAL, pointee), chosen)
-            if opc in (OP_LOAD, OP_STORE): y[0] += 1 << 16; y.append(2 | width << 16)   # the Aligned memory operand: the component size
+            if opc in (OP_LOAD, OP_STORE): y[0] += 2 << 16; y += [2, width]   # the Aligned memory operands: the mask word, then the component size as its literal
             edits[i] = out + [y]; continue
         # any other mention of a storage buffer or of one of its pointers is not rewritten
         skip = literals(opc, len(x)) | (set() if opc in NO_RESULT else {2})
