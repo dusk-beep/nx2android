@@ -69,6 +69,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Mega Man Battle Network Legacy Collection Vol. 1 · `010038E016264000`
 - [x] Mega Man Battle Network Legacy Collection Vol. 2 · `0100734016266000`
 - [x] Metroid Dread · `010093801237C000`
+- [x] MIO: Memories in Orbit · `01000A001E978000` · needs android_sbuf_addr on Turnip (Adreno 6xx / 7xx)
 - [ ] Monster Hunter Rise · `0100B04011742000` · profile here · 60 fps with 16.0.2
 - [ ] Monster Train 2 · `010051701FB46000` · profile here · 60 fps with 1.1.1 · only the first Monster Train is on mobile
 - [x] NEO: The World Ends with You · `010043B013C5C000`
