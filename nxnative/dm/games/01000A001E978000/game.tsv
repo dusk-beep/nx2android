@@ -61,6 +61,10 @@ fps_target	30
 fps_ceiling	30
 # This fork: storage buffers by device address on Turnip (see the header). off is the default on every other profile.
 android_sbuf_addr	large
+# This fork: the game's streamed zone textures arrive by buffer → texture copies out of staging memory no
+# fence holds (see the android.tsv note), so their sources are snapshotted at the submission. off is the
+# default on every other profile.
+android_b2t_snap	on
 
 # ---- Shader split ----
 shader_groups	/flamby/=flamby /tonic/=tonic

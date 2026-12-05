@@ -81,3 +81,24 @@ env	DM_VK_POOL_READBACK_RANGES=1
 # cap per game instead, the same recording the early builds of this game ran). The counts are
 # read by the GPU, so the extra records draw nothing past them.
 env	DM_NVN_MDI_MAX=8192
+# android_b2t_snap (game.tsv): the game streams its zones' textures by buffer → texture copies out
+# of staging memory no GPU fence holds, as the hardware's consumption at once allows. The host's
+# copy runs when the submission executes, and a load burst holds the GPU back seconds (the first
+# 3D area's frames of 2,275 and 740 ms, v0.4.0-373-gf30b070): the game has wrapped its staging
+# ring many times by then, and the copies read the later uploads' bytes into the earlier
+# textures for good -- the holes with white light at the edges (alpha the later data broke) and
+# the checkered black spots (whole BC blocks of another upload) of the 3D areas, while the
+# tutorial (boot's few uploads, the GPU not yet behind) stays clean. nxnative met the same on
+# BioShock Infinite (d47fc6a3 "nvn/texture: snapshot CPU-written buffer-to-texture uploads at
+# submit", its button icons blank) and snapshots the source at the record; the row does the same
+# here (gfx_vk_exec_copies.inc copy_b2t reads the span into the submission's scratch, whose
+# slot's fence gates its reuse, and the copy goes from there), a submission's snapshots capped
+# at 128 MB. Not yet measured on a device.
+# DM_VK_ASYNC_PIPE=0: a second guard, for the first 3D area's load. The replay left out
+# 64,550 draws of the 600 presents after the load (its "skipped (no pipeline 78912)" counter,
+# v0.4.0-373-gf30b070), each waiting on a pipeline the background threads had not built; a
+# draw left out whose target is drawn once is lost for the run (the pipeline code's own SMO fog
+# case). With this row every pipeline builds on the replay thread, no draw is left out, and the
+# cost -- a build is 20-35 ms on Adreno -- lands in the load bursts that already stall. Remove
+# the row to see the old behavior again. Not yet measured on a device.
+env	DM_VK_ASYNC_PIPE=0
