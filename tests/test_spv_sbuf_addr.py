@@ -92,9 +92,9 @@ class StorageBufferAddress(unittest.TestCase):
         load = next(x for x in body if S.op(x) == S.OP_LOAD and x[2] == V)
         store = next(x for x in body if S.op(x) == S.OP_STORE and x[2] == ADD)
         atomic = next(x for x in body if S.op(x) == ATOMIC_I_ADD)
-        # Aligned 4 on the load and the store; the atomic keeps its scope, semantics and value
-        self.assertEqual((len(load), load[4]), (5, 2 | 4 << 16))
-        self.assertEqual((len(store), store[3]), (4, 2 | 4 << 16))
+        # Aligned 4 on the load and the store: the mask word, then the literal alignment; the atomic keeps its scope, semantics and value
+        self.assertEqual((len(load), load[4:]), (6, [2, 4]))
+        self.assertEqual((len(store), store[3:]), (5, [2, 4]))
         self.assertEqual((len(atomic), atomic[4:]), (7, [C_ONE, C_ZERO, C_ONE]))
         for x, sink in ((load, 2), (store, 3), (atomic, 3)):
             pointer = m.defs[x[1] if S.op(x) == S.OP_STORE else x[3]]
@@ -159,21 +159,21 @@ class StorageBufferAddress(unittest.TestCase):
             code = self.converted(module(elem=elem, pointee=pointee, offset=offset, stride=stride)).code
             body = code[next(i for i, x in enumerate(code) if S.op(x) == S.OP_FUNCTION):]
             load = next(x for x in body if S.op(x) == S.OP_LOAD and x[2] == V)
-            return len(load), load[4] >> 16 if len(load) > 4 else None
-        self.assertEqual(aligned([ins(S.OP_TYPE_VECTOR, V4, U32, 4)], V4, 16, 16), (5, 4))   # a vector: the alignment of its component
-        self.assertEqual(aligned([ins(S.OP_TYPE_INT, WIDE, 64, 0)], WIDE, 8, 8), (5, 8))
+            return len(load), load[5] if len(load) > 5 else None
+        self.assertEqual(aligned([ins(S.OP_TYPE_VECTOR, V4, U32, 4)], V4, 16, 16), (6, 4))   # a vector: the alignment of its component
+        self.assertEqual(aligned([ins(S.OP_TYPE_INT, WIDE, 64, 0)], WIDE, 8, 8), (6, 8))
         # a 64-bit scalar at an offset that is a multiple of 4 only: no load of 64 bits is promised that alignment, so the pass loads two 32-bit halves
         m = self.converted(module(elem=[ins(S.OP_TYPE_INT, WIDE, 64, 0)], pointee=WIDE, offset=4, stride=4)); code = m.code
         body = code[next(i for i, x in enumerate(code) if S.op(x) == S.OP_FUNCTION):]
         halves = [x for x in body if S.op(x) == S.OP_LOAD and m.types[x[1]][2:] == [32, 0]]
-        self.assertEqual([(len(x), x[4]) for x in halves], [(5, 2 | 4 << 16)] * 2)   # each half: Aligned 4
+        self.assertEqual([(len(x), x[4], x[5]) for x in halves], [(6, 2, 4)] * 2)   # each half: Aligned 4 (mask word, then the literal)
         whole = [x for x in body if S.op(x) == S.OP_LOAD and x[2] == V]
         self.assertEqual(len(whole), 0)
         self.assertEqual(S.op(next(x for x in body if len(x) > 2 and x[2] == V)), S.OP_I_ADD)   # the halves put together under the load's result id
         stores = [x for x in body if S.op(x) == S.OP_STORE and m.types[m.defs[x[2]][1]][2:] == [32, 0]]
         self.assertEqual(len(stores), 2)
-        self.assertEqual([(len(x), x[3]) for x in stores], [(4, 2 | 4 << 16)] * 2)
-        self.assertEqual(aligned([ins(S.OP_TYPE_INT, WIDE, 8, 0)], WIDE, 0, 4), (5, 1))
+        self.assertEqual([(len(x), x[3], x[4]) for x in stores], [(5, 2, 4)] * 2)
+        self.assertEqual(aligned([ins(S.OP_TYPE_INT, WIDE, 8, 0)], WIDE, 0, 4), (6, 1))
 
     def test_an_access_without_a_promisable_alignment_keeps_the_descriptor(self):
         for elem, pointee, offset, stride in (
