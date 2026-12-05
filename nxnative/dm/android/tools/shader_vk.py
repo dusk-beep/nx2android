@@ -107,6 +107,26 @@ def xfb_layout(key, ctl):
 def gs_variant_key(key, t):   # the bundle key of a geometry shader translated for input primitive t (0 points, 1 lines, 2 lines with adjacency, 4 triangles with adjacency)
     return key ^ ((t + 1) * 0x9E3779B97F4A7C15 & 0xFFFFFFFFFFFFFFFF)
 
+def unity_acescc_lut(code):
+    # Unity Post Processing v1's LUT generator (Hidden/Post FX/Lut Generator; Outer Wilds' is 1336ea8a75a3b653, Unity 2019.4) lost the two half-subnormal constants of
+    # ACES_to_ACEScc's low branch when it was compiled for Maxwell: a dark pixel took log2(0), and on the Mac the intro's sky came out RGB (59, 59, 59) instead of
+    # (0, 0, 0) (seedds/nxnative 3736ce6). Only a payload that matches byte for byte is repaired, so other LUT variants keep their own math. The offsets are from the
+    # SPH, and only the translator sees this copy. RRO.EX2 R5, R5 is a no-op in the translator (a copy of R5): its slot loads 2^-16 into the unused R254. Each low
+    # branch then computes x * 0.5 + 2^-16 and tests x < 2^-15 before selecting its logarithm.
+    if len(code) != 4304 or hashlib.sha256(code).hexdigest() != '4beffc02e07565c3d9ee6e3b33d6f456f4eae4d16fbe2986417b5d9986a00b00': return code
+    patched = bytearray(code)
+    for offset, word in (
+        (0x148, 0x010378000007F0FE),  # MOV32I R254, 2^-16
+        (0x248, 0x32807F3F00070402),  # FFMA R2, R4, 0.5, R254
+        (0x260, 0x36B103B800070407),  # FSETP.LT.AND P0, PT, R4, 2^-15, PT
+        (0x278, 0x32807F3F00070503),  # FFMA R3, R5, 0.5, R254
+        (0x280, 0x36B103B80007050F),  # FSETP.LT.AND P1, PT, R5, 2^-15, PT
+        (0x2F8, 0x32807F3F00070503),  # FFMA R3, R5, 0.5, R254
+        (0x348, 0x36B103B800070507),  # FSETP.LT.AND P0, PT, R5, 2^-15, PT
+    ):
+        struct.pack_into('<Q', patched, offset, word)
+    return bytes(patched)
+
 def job_for(key, stage, rec, w):   # dmsh_build.py job_for; transform feedback is captured natively (xfb_layout), from the vertex or the geometry stage
     ci = rec.find(bytes.fromhex('34127698')); code = rec[0x38:ci]
     c1o, c1t = struct.unpack_from('<2I', rec, ci + 0x700)
@@ -115,6 +135,7 @@ def job_for(key, stage, rec, w):   # dmsh_build.py job_for; transform feedback i
     if ab: code, c1 = ab
     if stage != 'cs': code = code[0x30:]
     elif code[:4] == bytes.fromhex('79563412'): code = code[0x100:]
+    if stage == 'ps': code = unity_acescc_lut(code)   # after the strip: the LUT generator's offsets are from the SPH
     cp = os.path.join(w, key + '.bin'); open(cp, 'wb').write(code)
     xfb = xfb_layout(key, rec[ci:]) if stage in ('vs', 'gs') else None   # a geometry shader captures what it emits (Xenoblade Chronicles 3's particle update, 293ecebc0136519b)
     j = {'key': key, 'stage': stage, 'code': cp, 'tex': {}, 'img': {}, 'attr': {}, 'fout': {}, 'c1': c1.hex(), 'debug': False, 'reduced': True, 'sb_align': SB_ALIGN, 'subgroup': SUBGROUP, 'gather_bias': GATHER_BIAS, 'gs_passthrough': False, 'draw_parameters': True, 'viewport_mask': False, 'render_scale': False, **({'xfb': xfb} if xfb else {})}
