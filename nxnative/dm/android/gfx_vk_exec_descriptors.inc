@@ -376,6 +376,7 @@ static int set_memo_ok(vkshader_t *s) {
     return s->setmemo == 1;
 }
 static int shader_wmem(vkshader_t *s);
+static int shader_bind_wmem(vkshader_t *s, const dmsv_bind *b);   // whether this shader can have written through this one storage buffer bind (gfx_vk_exec_draws.inc: the bind's own answer)
 enum { SPARSE_SBUF_CACHE = 32, SPARSE_SBUF_COPY_CAP = 32 * 1024 * 1024 };   // AA456's exhibit shader reads a 24 MiB sparse SSBO; larger snapshots fall back to the zero buffer
 static struct { uint64_t a, n, epoch, gen; VkBuffer buf; VkDeviceSize off; } g_sparse_sbuf[SPARSE_SBUF_CACHE];
 static int sparse_sbuf_desc(uint64_t a, uint64_t n, VkDescriptorBufferInfo *bi) {
@@ -581,14 +582,14 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, b->off + 4) << 32; }
             uint64_t guest_a = a, physical = 0; vkpool_t *p = a ? vk_pool_of(a, 1) : NULL;
             if (!p && a && n && nvn_sparse_address_translate(a, n, &physical)) { p = vk_pool_of(physical, n); if (p) a = physical; }
-            if (p) { buf = p->buf; off = a - p->lo; if (n && off + n > p->hi - p->lo && p->hi < p->end) vk_cross(1, a, n, p); if (!n || off + n > p->hi - p->lo) n = p->hi - p->lo - off;
+            if (p) { buf = p->buf; off = a - p->lo; if (n && off + n > p->hi - p->lo && p->hi < p->end) { vk_cross(1, a, n, p); if (b->flags & BF_SBUF_ADDR) VKRED_ONCE(181, "a storage buffer the shader addresses by device address spans pool chunks (stage %d, guest %#llx +%#llx, the chunk ends at %#llx): its address block carries the chunk's end as its size, so the shader reads everything past it as zero; a pool over DM_VK_ZEROCOPY_MAX_MB MB stays whole as one buffer", st, (unsigned long long)guest_a, (unsigned long long)n, (unsigned long long)p->hi); } if (!n || off + n > p->hi - p->lo) n = p->hi - p->lo - off;
                 // bound from the 256-byte boundary below it, the boundary the translator offsets every access from (shader_vk.py SB_ALIGN; a multiple of any device's minimum alignment)
                 const VkDeviceSize al = SB_ALIGN; if (V.props.limits.minStorageBufferOffsetAlignment > al) VKRED_ONCE(41, "storage buffer alignment %llu above %llu", (unsigned long long)V.props.limits.minStorageBufferOffsetAlignment, (unsigned long long)al);
                 if (!(b->flags & BF_SBUF_ADDR) && n + off % al > V.props.limits.maxStorageBufferRange)   // above the device's limit: Vulkan gives no rule for such a bind (Turnip on Adreno 6xx / 7xx: 128 MiB; MIO: Memories in Orbit binds 512 MiB views, reads past the limit come back 0 there); a buffer by device address (sbuf_addr_block) is not bound by range
                     VKRED_ONCE(178, "storage buffer range %llu above the device limit %llu (stage %d, guest address %#llx): bound as the game bound it, what reads past the limit give is the driver's to answer",
                                (unsigned long long)(n + off % al), (unsigned long long)V.props.limits.maxStorageBufferRange, st, (unsigned long long)guest_a);
                 bi[nw] = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};
-                if (st == 5 && b->kind != RK_UBO_PTR) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }   // a dispatch's storage buffers: taken as written
+                if (b->kind != RK_UBO_PTR && (st == 5 || p->shadow) && shader_bind_wmem(s, b)) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }   // the buffer's own shader can write it, so the submission's copy-back merges its range and a CPU read of its bytes waits for the fence (vk_gpu_pending). The bind's answer, not the shader's: MIO's GPU-driven visibility computes read the whole 650 MB pool through converted read-only binds and write their draw counts in other pools, and the shader-wide answer recorded the whole pool every frame -- one 650 MB merge a frame, ~1.3 s on the completion thread, which the next submission waits out through the fence (one frame a second, v0.4.0-373-gc320f9f). A dispatch's storage buffers as before, and a draw's bind over a copied pool, which nothing but the whole-pool merge ever noticed before (a zero-copy pool's draws write the guest's memory)
             } else if (b->kind == RK_SBUF && st != 5 && !shader_wmem(s) && sparse_sbuf_desc(guest_a, n, &bi[nw])) { /* read-only sparse storage: snapshot into this submission */ }
             else bi[nw] = (VkDescriptorBufferInfo){vk_zero_buffer(), 0, 65536};
             if (b->flags & BF_SBUF_ADDR) sbuf_addr_block(&bi[nw]);   // the shader takes this buffer's address and size from a block, not a storage buffer descriptor

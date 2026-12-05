@@ -13,6 +13,14 @@
 #   rows and android_sbuf_addr off): the game boots and plays, and the level geometry is missing
 #   past Turnip's 128 MiB storage-buffer range. The runs with the row above are not yet measured
 #   on a device.
+# - 2026-12-05, with the whole series (v0.4.0-372-gd793d5e): the level geometry, the textures and
+#   the vertex draws are all whole, and the first 3D room runs at one frame a second -- the
+#   whole-pool copy's per-submission merge, the two rows below. The runs with them are not yet
+#   measured on a device.
+# - 2026-12-05, the retest (v0.4.0-373-gc320f9f) with the two rows: still one frame a second in
+#   the first 3D room -- the record stayed shader-wide, and the game's writing visibility
+#   computes bound the whole pool read-only (the per-bind record below is the fix; the sync side
+#   had worked: "copied pools: 3.25 MB each"). Not yet measured on a device with it.
 status	experimental
 tested	v196608 Xiaomi M2102J20SI (Snapdragon 855, Adreno 640, Android 13, Turnip)
 orientation	landscape
@@ -25,3 +33,33 @@ setting	docked=0
 # on other games on this phone (settings.tsv DM_VK_X_FENCES; the same row as 01003AF0200B0000 and
 # 010055D009F78000). Not measured on this game.
 env	DM_VK_X_FENCES=1
+# DM_VK_ZEROCOPY_MAX_MB=600: the game's global mesh pool ("[assets] initializing global mesh buffers:
+# 649 MB", guest 0x72b4393000 +0x28a00000) is over the zero-copy chunk size, so without this row it is
+# three chunks of 256 MB, and the game's whole-pool binds -- the storage buffers its shaders address by
+# device address, and the vertex streams with them -- are looked up by their first byte and clipped to
+# the first chunk: the shaders read the 394 MB past it as zero (the missing textures), and the vertex
+# draws past it read the next buffer's memory (the white flashing; the host's [RED] "storage buffer
+# ranges across a memory pool chunk's end", 262,144 of them in one session). Over 600 MB a pool is
+# kept whole as one copied VkBuffer, so one device address covers all 650 MB and every read reaches
+# its data; the pools under 600 MB stay zero-copy, and the copy costs the pool's 650 MB in device
+# memory, its first full sync at the load, and per submission only what the two rows below keep it to.
+env	DM_VK_ZEROCOPY_MAX_MB=600
+# DM_VK_POOL_READBACK_RANGES=1: with the pool whole, the copy-back after every submission merged all
+# 650 MB of the copied pool against its baseline -- the fallback a CPU-cached pool takes when no GPU
+# write of it is recorded, and no draw's storage write was -- staging the shadow through the CPU
+# cache at ~940 ms a submission on this phone, which the next submission waits out through the fence:
+# the first 3D room ran at one frame a second (v0.4.0-372-gd793d5e). With this row the merge covers
+# only the submission's recorded GPU writes. The retest (v0.4.0-373-gc320f9f) still ran at one
+# frame a second (submit+present ~1,380 ms of a ~1,390 ms frame, GPU 63 ms, copied pools synced
+# 3.25 MB a submission): the game's GPU-driven visibility computes read their mesh data through the
+# whole-pool binds the device-address rewrite converted and write their draw counts in other pools,
+# and the shader-wide gate -- a shader that writes anything records every bind of the shader --
+# recorded the whole 650 MB every frame, its merge ~1.3 s on the completion thread, which the next
+# submission waits out through the fence. The record went per bind: a bind is recorded when the
+# game's own translated reflection declares it written (Ryujinx BufferUsageFlags.Write, dmsv_bind
+# flags 4), a converted bind carries the rewrite's own answer (it rewrites every access through
+# the buffer, so no store through it, no write to it), and a plain bind is scanned in its module's
+# SPIR-V. The mesh pool is read-only to the game's shaders, so nothing of it is recorded or merged
+# per frame now, and the sync keeps to the dirtied 64 KB blocks of the geometry the game wrote at
+# load. Not yet measured on a device with the per-bind record.
+env	DM_VK_POOL_READBACK_RANGES=1

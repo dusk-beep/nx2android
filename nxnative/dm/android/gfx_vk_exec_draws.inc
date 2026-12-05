@@ -85,6 +85,58 @@ static int spv_wmem(const uint32_t *w, uint32_t n) {
     free(mp); return wr;
 }
 static int shader_wmem(vkshader_t *s) { if (!s) return 0; if (!s->wmem) s->wmem = spv_wmem(s->spv, s->nspv) ? 1 : 2; return s->wmem == 1; }
+// A store through one binding's storage buffer, in its module's SPIR-V: 1 written, 0 not written, -1 a store the scan cannot
+// attribute (a pointer into memory no descriptor variable of the module reaches -- or no module). The translator's storage
+// accesses are access chains rooted at the buffer's descriptor variable (the forms spv_sbuf_addr.py's doc lists, the ones it
+// rewrites); a module it converted addresses its buffers by computed addresses instead (OpConvertUToPtr, which no descriptor
+// variable reaches), so a converted bind never asks this scan (shader_bind_wmem asks its flags)
+static int spv_bind_wmem(const uint32_t *w, uint32_t n, unsigned binding) {
+    if (!w || n < 5 || w[0] != 0x07230203) return -1;
+    uint32_t bound = w[3];
+    uint8_t *mp = calloc(bound ? bound : 1, 1), *root = calloc(bound ? bound : 1, 1);
+    if (!mp || !root) { free(mp); free(root); return -1; }   // mp: a pointer type into memory. root, per value of such a type: 1 this binding's buffer, 2 a tracked other one's, 3 untracked
+    int wr = 0, unknown = 0;
+    for (uint32_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, wc = w[i] >> 16; if (!wc || i + wc > n) break;
+        const uint32_t *o = w + i;
+        if (op == 32 && wc >= 4 && o[1] < bound && (o[2] == 2 || o[2] == 11 || o[2] == 12 || o[2] == 5349)) mp[o[1]] = 1;   // OpTypePointer, as spv_wmem
+        else if (op == 71 && wc == 4 && o[2] == 33 && o[3] == binding && o[1] < bound) root[o[1]] = 1;   // OpDecorate Binding: this binding's id, ahead of its definition (annotations precede definitions); another set's same binding number over-marks, which only records more
+        else if (op == 59 && wc >= 4 && o[2] < bound && mp[o[1]]) root[o[2]] = (o[3] == 2 || o[3] == 5349) ? (root[o[2]] == 1 ? 1 : 2) : o[3] == 11 ? 2 : 3;   // OpVariable: a descriptor's buffer (Uniform, StorageBuffer) or another's, an image's own writes are no buffer's (an image atomic must not poison the answer), else an untracked one (a local pointer spill, a PhysicalStorageBuffer-typed one)
+        else if (op == 55 && wc == 3 && o[2] < bound && mp[o[1]]) root[o[2]] = 3;   // OpFunctionParameter: a pointer into memory from a call whose body the scan does not follow
+        else if ((op == 60 || op == 61 || op == 65 || op == 66 || op == 67 || op == 70 || op == 83 || op == 124) && wc >= 4 && o[2] < bound && mp[o[1]])   // an access chain (also OpPtrAccessChain), OpImageTexelPointer, OpLoad of a pointer, OpCopyObject, OpBitcast: the base or source pointer o[3]
+            root[o[2]] = o[3] < bound && root[o[3]] ? root[o[3]] : 3;
+        else if (op == 120 && wc >= 4 && o[2] < bound && mp[o[1]]) root[o[2]] = 2;   // OpConvertUToPtr: an address computed at run time (the converted buffers' addressing): never a descriptor's variable
+        else if ((op == 169 || op == 245) && wc >= 5 && o[2] < bound && mp[o[1]]) {   // OpSelect / OpPhi of pointers: any operand reaching this binding's buffer reaches the result; any untracked one leaves it untracked
+            int r = 2;
+            for (uint32_t p = op == 169 ? 4 : 3; p < wc; p += op == 169 ? 1 : 2) { int q = o[p] < bound ? root[o[p]] : 0; if (q == 1) { r = 1; break; } if (q != 2) r = 3; }
+            root[o[2]] = r;
+        }
+        else if ((op == 62 || op == 63 || op == 64 || op == 228 || op == 242) && wc >= 3) {   // OpStore, OpCopyMemory (and Sized), OpAtomicStore, OpAtomicFlagClear: the destination pointer is the first operand
+            if (o[1] < bound && root[o[1]] == 1) wr = 1; else if (o[1] < bound && root[o[1]] == 3) unknown = 1;
+        }
+        else if (((op >= 229 && op <= 241) || op == 5614 || op == 5615 || op == 6035) && wc >= 5) {   // the result-bearing atomics, as spv_wmem counts the writes: the pointer is the third operand
+            if (o[3] < bound && root[o[3]] == 1) wr = 1; else if (o[3] < bound && root[o[3]] == 3) unknown = 1;
+        }
+        i += wc;
+    }
+    free(mp); free(root);
+    return unknown ? -1 : wr;
+}
+// Whether this shader can have written through this one storage buffer bind (stage_set's copy-back record, and the CPU-read
+// waits the record feeds): the bind's own answer, not the shader's. The game's translated reflection declares each storage
+// buffer written or not (Ryujinx BufferUsageFlags.Write, set by the translator's own store analysis; dmsv_bind flags 4), a
+// bind the device-address rewrite converted carries its own (it rewrites every access through the buffer, so no store through
+// it means no write to it; shader_vk.py), and a plain bind's module can be asked directly. The shader-wide answer (shader_wmem:
+// a shader that stores nothing cannot have written anything) is the fallback. MIO's GPU-driven visibility computes read their
+// whole 650 MB mesh pool through converted read-only binds and wrote their draw counts elsewhere in the same shaders: the
+// shader-wide answer recorded the pool's bind every frame, and its merge held the first 3D room to one frame a second
+// (v0.4.0-373-gc320f9f, submit+present ~1,380 ms of a 1,390 ms frame, GPU 63 ms, copied pools synced 3.25 MB a submission)
+static int shader_bind_wmem(vkshader_t *s, const dmsv_bind *b) {
+    if (b->flags & 4) return 1;
+    if (b->flags & BF_SBUF_ADDR) return 0;
+    int r = s ? spv_bind_wmem(s->spv, s->nspv, b->binding) : -1;
+    return r < 0 ? shader_wmem(s) : r;
+}
 static int order_feedback(int nst) {   // a stage of the draw samples one of the open pass's attachments (its images by their storage)
     for (int st = 0; st < nst; st++) {
         if (!S.sh[st]) continue;
