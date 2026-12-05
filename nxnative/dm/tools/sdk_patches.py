@@ -220,4 +220,19 @@ CUTS = {
     (0x1423fc, '08fca752', '087ca052', 'AddressRegionManager constructor: node area limit mov w8,#0x3fe00000 → mov w8,#0x3e00000'),
     (0x142468, '09fca752', '097ca052', 'AddressRegionManager constructor: length of the node area registered as an occupied region mov w9,#0x3fe00000 → mov w9,#0x3e00000'),
   ],
+  # SDK 14.3.0 sdk 2aef2cff (Outer Wilds 1.1.15.1027; Rune Factory 3 Special 1.0.4 ships the same build; upstream also lists Batman: Arkham Knight 1.0.5 and Persona 4 Golden 1.0.2,
+  # which has no virtual address memory and never reaches the rules): the node area cut and the three large size classes of the placement aligned to 2 MB, as upstream's SDK-wide
+  # rule for this build (run on Batman, seedds/nxnative 2026-10-30; Outer Wilds' profile README lists the shared rules under "what it needs"). The constructor is at sdk+0x12d8a0
+  # (a unit heap of 0x30-byte nodes, the limit at +0x10 and the area registered as occupied at +0xac, both mov wN,#0x3fe00000); VammManager::AllocateAddressRegion (sdk+0x12da40)
+  # aligns a region by its size: 64 KB under 2 MB, 2 MB under 4 MB, 4 MB under 32 MB, 32 MB under 1 GB, else 1 GB (+0x64 / +0x6c / +0x70). Without the cuts the 1 GB node area and the
+  # 1 GB-aligned placement put StandardAllocator's 3.14 GB region at alias +3.11 GB and Unity's regions above it (an Outer Wilds run on Android with a 16 GiB alias region ended them
+  # at +5.51 GB): nothing is refused there, but the layout differs from the Mac's, where the same rules place the region low and the game renders. Rune Factory 3 Special was brought
+  # up without the cuts (an 8 GiB alias region); it was not run again with them
+  '2aef2cffb104ee7c9e212fd2f4c731e9': [
+    (0x12d8b0, '08fca752', '087ca052', 'AddressRegionManager constructor: node area limit mov w8,#0x3fe00000 → mov w8,#0x3e00000'),
+    (0x12d94c, '09fca752', '097ca052', 'AddressRegionManager constructor: length of the node area registered as an occupied region mov w9,#0x3fe00000 → mov w9,#0x3e00000'),
+    (0x12daa4, '0b40a052', '0b04a052', 'AllocateAddressRegion: alignment of regions from 32 MB to 1 GB mov w11,#0x2000000 → mov w11,#0x200000 (2 MB, as SDK 20)'),
+    (0x12daac, '0a00a852', '0a04a052', 'AllocateAddressRegion: alignment of regions of 1 GB and more mov w10,#0x40000000 → mov w10,#0x200000 (2 MB, as SDK 20)'),
+    (0x12dab0, '0808a052', '0804a052', 'AllocateAddressRegion: alignment of regions from 4 MB to 32 MB mov w8,#0x400000 → mov w8,#0x200000 (2 MB, as SDK 20)'),
+  ],
 }
