@@ -155,3 +155,18 @@ env	DM_NVN_MDI_MAX=8192
 # cost -- a build is 20-35 ms on Adreno -- lands in the load bursts that already stall. Remove
 # the row to see the old behavior again. Not yet measured on a device.
 env	DM_VK_ASYNC_PIPE=0
+# DM_GPU_TURBO=1: the GPU at its highest clock (KGSL power control off; DM_GPU_TURBO=0 in env.txt
+# turns it off), the same row as Rune Factory: Guardians of Azuma (01003AF0200B0000). The 3D
+# areas are the GPU's own now (GPU p50 27-39 ms against the 33.3 ms period, the whole frame its
+# serial tail: submit+present p50 24-36 ms, the shadow pools' fence wait; the menus ~2 ms), and a
+# frame held at 30 lets the governor lower the GPU clock until the work fills the longer frame --
+# perf_android.c's own Breath of the Wild note: "sat at 30 for a whole run with the GPU at about
+# 21 ms a frame ... 12-13 ms with the turbo, the governor lowering the clock until the work
+# filled the longer frame". At the highest clock the 3D areas' GPU work should land under the
+# period with the serial tail, and the 30 holds in the big rooms (the pacing line says "GPU turbo
+# on", the first frame logs "[perf] DM_GPU_TURBO=1: the GPU at its highest clock (power control
+# off)"). The SoC reads 59 C already; the turbo will run it hotter (KGSL's thermal limits still
+# apply). The turbo ran in the fifth retest's build too (v0.4.0-377-gda300e2, its pacing line said
+# "GPU turbo on"), but the pools' copies held the game at 3 fps in the menus and the 3D areas were
+# never reached: still not measured on a device.
+env	DM_GPU_TURBO=1
