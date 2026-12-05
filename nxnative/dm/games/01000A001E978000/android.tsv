@@ -4,8 +4,10 @@
 # needs game.tsv's android_sbuf_addr large: without it, on an Adreno 6xx phone the game plays with
 # most level geometry missing, the reads past Turnip's 128 MiB storage-buffer range coming back zero
 # (nxnative #941; Adreno 7xx PC-emulator reports of the same missing geometry have the same cap).
-# The 60 fps target and present_interval display are upstream's: the adaptive pacing (the default)
-# follows them and steps 60/40/30 with the load; DM_FPS_TARGET=30 in env.txt holds 30.
+# Upstream's 60 fps target and present_interval display are the port's rows; this fork holds the
+# console's 30 instead (game.tsv fps_ceiling 30, fps_target 30): the adaptive pacing's ladder is
+# locked on its 30 rung, one present every two ticks, and its 60/40/30 steps no longer show as
+# dips. DM_FPS_TARGET in env.txt overrides the profile's target as before.
 #
 # On Android (Xiaomi M2102J20SI, Snapdragon 855, Adreno 640, Android 13, Mesa Turnip 27.0.0-devel
 # through adrenotools):
@@ -21,6 +23,14 @@
 #   the first 3D room -- the record stayed shader-wide, and the game's writing visibility
 #   computes bound the whole pool read-only (the per-bind record below is the fix; the sync side
 #   had worked: "copied pools: 3.25 MB each"). Not yet measured on a device with it.
+# - 2026-12-05, the retest with the per-bind record (v0.4.0-373-gf30b070): the game plays --
+#   frame work p50 8-9 ms, the copied pools synced 0.0 MB a submission in the steady state (the
+#   mesh pool's 649 MB went in once, at the load) -- and the frame is the GPU's own 26-46 ms in
+#   the 3D areas. The governor stepped 60/40/30 with that load, its steps showing as the dips
+#   the game feels; game.tsv holds the console's 30 (fps_ceiling 30, fps_target 30). The
+#   tutorial area is small and holds 60; the 3D areas' streamed textures came in with holes and
+#   checkered black spots (the game streams its zones through staging memory no fence holds;
+#   android_b2t_snap below). Not yet measured on a device with either row.
 status	experimental
 tested	v196608 Xiaomi M2102J20SI (Snapdragon 855, Adreno 640, Android 13, Turnip)
 orientation	landscape

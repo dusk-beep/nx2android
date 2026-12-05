@@ -52,7 +52,13 @@ sys_resource	0x2000000
 depth_mode	zero
 # The game requests two refreshes per frame. The shared display pacing selects one for 60 FPS.
 present_interval	display
-fps_target	60
+# The Switch runs the game at 30 (its own present interval 2); upstream's profile lifted it to 60
+# (f7176ceb). This fork holds the console's 30 instead: on an Adreno 640 the 3D areas' GPU p50 is
+# 26-46 ms, and the adaptive governor stepped 60/40/30 with that load (v0.4.0-373-gf30b070), its
+# steps showing as the dips the game feels. fps_ceiling 30 locks the governor's ladder on its 30
+# rung (one present every two ticks), and fps_target 30 moves the frame statistics' target with it.
+fps_target	30
+fps_ceiling	30
 # This fork: storage buffers by device address on Turnip (see the header). off is the default on every other profile.
 android_sbuf_addr	large
 
