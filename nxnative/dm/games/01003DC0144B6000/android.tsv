@@ -1,0 +1,21 @@
+# Outer Wilds on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
+# Unity 2019.4.40f1 IL2CPP over NVN, FMOD, SDK 14.3.0; update 1.1.15.1027 (v327680). Ported from seedds/nxnative's profile (dm/games/01003DC0144B6000, commit 3736ce6): its build row,
+# shader tables and shader groups as they are. What differs from it on Android:
+# - Memory: the alias region is 16 GiB (game.tsv); the host reserves the guest block with MAP_NORESERVE, and the sdk build's shared rules (dm/tools/sdk_patches.py) place StandardAllocator's
+#   region low, as on the Mac.
+# - Frame rate: nx2android does not find Unity's frame limiter (QualitySettings.vSyncCount / Application.targetFrameRate), which seedds/nxnative sets to 60; the game keeps its own
+#   30 fps, as on the Switch.
+# - Colour grading: the exporter repairs the ACEScc LUT generator (1336ea8a75a3b653) before translation (shader_vk.py unity_acescc_lut, from seedds/nxnative's dmsh_build.py): the
+#   shipped Maxwell code lost the two half-subnormal constants of its low branch, and on the Mac a dark sky pixel of the intro and the title came out RGB (59, 59, 59) instead of (0, 0, 0).
+# First device run, 2026-12-02, Xiaomi M2102J20SI (bhima, SM8150, Adreno 640, Turnip 27.0.0-devel git-c5ef4bdfab, Android 13): boot, title, a new expedition and about a minute of play;
+# 30 fps as on the Switch, the HUD and every menu legible, audio clean (0 underruns), no [RED] line but the three below. The 3D world stayed black behind the UI:
+# - "[alias] stale read" lines over the dynamic-resolution depth buffers (1600x900 rendered, smaller ones sampled over the same pool): textures over one memory with different
+#   descriptions are separate Vulkan images here, benign in Divinity: OS 2 — watch for fog / SSAO artefacts if the world draws.
+# - "vertex / index buffer outside the memory pools" and one 480-byte "buffer copy outside the memory pools", each once: pools the CPU wrote into in the last second get their host
+#   buffer a second later (lazy pools), and the draws that hit that window use a zero buffer; they passed once the buffer existed.
+# The world's textures never reached the GPU: the game fills texture storage from the CPU after creating the texture (almost no WriteTexels), no "CPU filled it before its first use"
+# line in the log, and ~0.1 texture uploads a frame in play. game.tsv now sets tex_flush_upload + tex_dirty_upload, which re-upload a texture when the dirty-page tracker sees the
+# CPU's write (The Great Ace Attorney Chronicles' remedy). Verify on the next run: "[nvn] texture ... is CPU-written" lines while a scene loads, and the world drawn; if it is still
+# black, DM_VK_LOG_UPLOADS=1 and DM_VK_TEXBIND=all name what the composite samples, and tex_cpu_uncached is the next row to try.
+status	experimental
+orientation	landscape

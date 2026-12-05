@@ -1,0 +1,57 @@
+# Game profile of Outer Wilds (Switch, base game + update 1.1.15.1027 = v327680). Plays on Android (android.tsv)
+# Format: see dm/games/README.md
+# Unity 2019.4.40f1 IL2CPP on SDK 14.3.0 over NVN, FMOD for its sound. Its shaders are the Unity Shader / GLSLC programs of the RomFS (unity default resources, unity_builtin_extra,
+# globalgamemanagers, resources and the sharedassets files, the Addressables bundles under Data/StreamingAssets) and the GLSLC output of Unity's player in main.
+# Ported from seedds/nxnative's profile (dm/games/01003DC0144B6000, commit 3736ce6): its build row, shader tables and shader groups as they are; the memory layout below is Android's.
+
+# ---- Identity ----
+title_id	01003DC0144B6000
+program_id	01003DC0144B6000
+
+# ---- App ----
+name	Outer Wilds
+ipa	OuterWilds.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v327680	1.1.15.1027	main=cd9af768102ed946bf265100f3ccdeed	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v327680
+shader_versions	v327680
+
+# ---- Files ----
+# every module main imports from (subsdk0 exports NintendoSDK_movie)
+modules	main subsdk0 sdk
+romfs_marker	Data/sharedassets1.resource
+zip_store	.assets:.bundle:.dat:.json:.mp4:.png:.resource:.ress:.metallib
+
+# ---- Memory ----
+# The NPDM declares 16 MB of system resource (virtual address memory): the SDK's StandardAllocator takes its region (pool - used) in the alias region at start-up and Unity's
+# own regions follow it. This rewriter now carries the sdk build's shared rules too (dm/tools/sdk_patches.py CUTS, 2aef2cff): the AddressRegionManager node area (about 1 GB at the
+# start of the alias region) cut to 62 MB and regions aligned to 2 MB, as seedds/nxnative's does, where the first expedition measured +4.53 GiB. Unity keeps making new regions higher
+# up as it plays (Donkey Kong Country Returns HD, porter/pipeline.py alias_headroom). The Android host reserves the guest block with MAP_NORESERVE, so the alias region is 16 GiB and
+# the address space costs no memory; the pool stays the original allocator request. If an address region is still refused ("[RED] [mem] AllocateAddressRegion ... refused", 0x1803),
+# port again with a larger --alias-headroom.
+mem_reserve	0x428000000
+mem_alias	0x400000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+
+# ---- Shader split ----
+# the Unity Shader / GLSLC programs in the RomFS's /Data and main's own GLSLC output
+shader_groups	/Data/=data
+shader_note	Outer Wilds shaders
+
+# The game calls nvnDeviceSetDepthMode with near = 0 (the Android host follows the game's call at run time).
+depth_mode	zero
+
+# ---- Textures ----
+# Unity's async loading (the Addressables bundles under Data/StreamingAssets) fills texture storage in pool memory after nvnTextureInitialize, with almost no WriteTexels and no
+# buffer → texture copies at run time (883 WriteTexels at boot, 46 copies, 2 WriteTexels a frame in play). The Vulkan backend takes CPU content only at a texture's first use inside
+# a submission: a first device run drew the world black behind a working UI, and its log had no "CPU filled it before its first use" line at all while the loads wrote the pools
+# (write-protection faults grew from 1 to 33849 over the session). These rows register every eligible texture at creation and re-upload it when the dirty-page tracker sees the
+# CPU write, as The Great Ace Attorney Chronicles and OCTOPATH TRAVELER's profiles do (dm/games/README.md tex_flush_upload; without both keys "every texture read 0 and the screen
+# stayed black").
+tex_flush_upload	on
+tex_dirty_upload	on
