@@ -62,9 +62,19 @@ fps_ceiling	30
 # This fork: storage buffers by device address on Turnip (see the header). off is the default on every other profile.
 android_sbuf_addr	large
 # This fork: the game's streamed zone textures arrive by buffer → texture copies out of staging memory no
-# fence holds (see the android.tsv note), so their sources are snapshotted at the submission. off is the
-# default on every other profile.
+# fence holds (see the android.tsv note), so their sources are snapshotted at the submission. The fourth
+# retest showed the zones' streams are not buffer → texture copies at all (the snapshot's line fired
+# once in a quarter hour): the row stays as the guard for the copies that do happen, and
+# android_lin_packaged below carries the streams. off is the default on every other profile.
 android_b2t_snap	on
+# This fork: the streams write each texture's bytes into its pool storage itself, and the textures are
+# single-level pitch-linear ones over zero-copy pools, whose lin_copy reads the live pool buffer when
+# the submission executes -- by then the game's staging ring has wrapped, and the late copy reads the
+# next upload's bytes into the last texture for good (the black patches that move with the camera). The
+# row takes them down the packaged path instead: the bytes uploaded at the record, re-uploaded on the
+# pages the game writes again, in submission order, so a read sees its own submission's bytes however
+# late the GPU runs (see the android.tsv note). off is the default on every other profile.
+android_lin_packaged	on
 
 # ---- Shader split ----
 shader_groups	/flamby/=flamby /tonic/=tonic

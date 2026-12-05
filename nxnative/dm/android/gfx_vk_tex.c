@@ -6,6 +6,7 @@
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
 #include "nvn_tex.h"
+#include "game_profile.h"   // DM_GAME_ANDROID_LIN_PACKAGED (lin_copy, below)
 #include "../gfx/tex/nvn_deswizzle.h"
 #include "nvn_hmap.h"
 #include <string.h>
@@ -566,6 +567,17 @@ static int linear_tex(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEX
 static int linear_storage(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)); }
 extern uint64_t g_up_gen;
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = the image holds its storage as of this upload buffer
+    // DM_GAME_ANDROID_LIN_PACKAGED (a profile's android_lin_packaged): a pure LINEAR texture (linear_tex, not one the GPU draws into) takes the packaged path instead.
+    // This copy runs when the submission executes, and reads the live pool buffer then: a game that streams its textures through staging pools no GPU fence holds --
+    // MIO: Memories in Orbit writes each streamed texture's bytes into the pool itself (no NVN upload call, so android_b2t_snap's record-time snapshot never sees them)
+    // and wraps its staging over the last upload's bytes the moment the next one is written -- has the ring wrapped many times over when a load burst finally runs this
+    // copy, and the late copy reads the later upload's bytes into the earlier texture for good: the black patches that move with the camera, a zone re-streamed
+    // repairing one and corrupting the next (v0.4.0-375-g0a6d54b; the streams are single-level pitch-linear textures -- the only content-carrying path left, the
+    // packaged and b2t counters stayed 0 all run). The packaged path uploads the bytes at the record and re-uploads only the pages the game writes again, in
+    // submission order, so a read sees its own submission's bytes however late the GPU runs (DM_VK_NO_ZEROCOPY ordered every pool this way too, at 3 fps in the
+    // streams: every copied pool holds a shadow and a baseline, and its dirtied blocks are merged twice a submission -- v0.4.0-377-gda300e2). A multi-level LINEAR
+    // texture already takes the packaged path (lin_copy declines it); the row makes the common single-level one do the same
+    if (DM_GAME_ANDROID_LIN_PACKAGED && linear_tex(t)) return 0;
     if (!linear_storage(t) || im->levels != 1 || im->d != 1 || im->layers != 1 || f->bw > 1 || f->bh > 1 || !f->bpb || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return 0;
     size_t stride = t->d.stride ? t->d.stride : (size_t)im->w * f->bpb; VkBuffer b; VkDeviceSize o;
     if (stride % f->bpb || stride < (size_t)im->w * f->bpb || !vk_buf_at((uint64_t)(uintptr_t)t->mem, (uint64_t)stride * (im->h - 1) + (uint64_t)im->w * f->bpb, &b, &o) || o % f->bpb) return 0;

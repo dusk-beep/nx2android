@@ -168,6 +168,8 @@ def header(g):
     if sba not in ('off', 'on', 'large'): sys.exit(f'{g.id}: android_sbuf_addr must be off, large or on: {sba}')
     b2s = g.get('android_b2t_snap', 'off')   # Android: a buffer → texture copy's source snapshotted at the submission, not the live pool bytes the copy reads at its late GPU execution (android/gfx_vk_exec_copies.inc copy_b2t): on / off
     if b2s not in ('on', 'off'): sys.exit(f'{g.id}: android_b2t_snap must be on or off: {b2s}')
+    lpa = g.get('android_lin_packaged', 'off')   # Android: a pure LINEAR pool texture takes the packaged path (uploaded from its storage at the record, re-uploaded on written pages), not lin_copy's GPU copy of the live pool buffer at its late execution (android/gfx_vk_tex.c lin_copy): on / off
+    if lpa not in ('on', 'off'): sys.exit(f'{g.id}: android_lin_packaged must be on or off: {lpa}')
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
     svs = g.get('small_vpool_sparse', 'off')   # virtual pools no larger than the application pool get their own range and may become sparse at the first mapping (hle_nvn.c vpool_reserve): on / off
@@ -231,6 +233,7 @@ def header(g):
          f'#define DM_GAME_ORDER_KEEP {int(ok == "on")}',
          f'#define DM_GAME_TBUF_2D_ROW {int(t2r == "on")}',
          f'#define DM_GAME_ANDROID_B2T_SNAP {int(b2s == "on")}',
+         f'#define DM_GAME_ANDROID_LIN_PACKAGED {int(lpa == "on")}',
          *build_table_defines(g, q),   # fps_locks.tsv, ue_malloc.tsv: only when the profile has one
          *([f'#define DM_GAME_NVN_API_MAJOR {api.split(".")[0]}', f'#define DM_GAME_NVN_API_MINOR {api.split(".")[1]}'] if g.get('device_api', '') else []),   # without the key: by the SDK version (hle_nvn.c nvn_api)
          '']
