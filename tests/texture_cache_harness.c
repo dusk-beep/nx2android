@@ -48,6 +48,7 @@ static uint64_t nvn_dirty_now(void) {return dirty_stamp;}
 static uint64_t pkg_hash(const uint8_t *mem,size_t size) {(void)size;return mem[0];}
 static int sparse_tex(const tex_t *t) {(void)t;return 0;}   /* the packaged-path patch's vk_tex_: never sparse here */
 static void pkg_protect_only(vkimg_t *im,const tex_t *t) {(void)im;(void)t;}   /* its pkg_protect_only: a GPU-drawn image keeps its drawing */
+static void zb_report(const tex_t *t,unsigned base,const char *why) {(void)t;(void)base;(void)why;}   /* the zero-block census's port: a no-op without the Vulkan host */
 static void pkg_upload(vkimg_t *im,const tex_t *t,const vkfmt_t *f,int track_writes) {
     (void)f;uploads++;im->content=t->mem[0];
     if (!track_writes) return;

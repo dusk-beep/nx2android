@@ -332,6 +332,7 @@ void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im) {
 // and uploaded again when a mapping in its range changes or the CPU writes a physical page behind it (nvn_sparse_since), as the Mac's replay does
 int nvn_sparse_pool(const void *pool); uint64_t nvn_sparse_gen(void); uint64_t nvn_sparse_copy(const void *pool, void *dst, uint64_t a, uint64_t n);
 int nvn_sparse_since(const void *pool, uint64_t a, uint64_t n, uint64_t gen, uint64_t stamp); void nvn_sparse_protect(const void *pool, uint64_t a, uint64_t n);
+int nvn_sparse_mapped(const void *pool, uint64_t a, uint64_t n);   // hle_nvn.c (the [zb] diagnostic's level lines)
 static int sparse_tex(const tex_t *t) { return t->pool && nvn_sparse_pool(t->pool); }
 uint64_t g_pkg_n, g_pkg_bytes, g_pkg_ns;   // packaged texture uploads: count, bytes, CPU time (the replay's per-frame line)
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track_writes);
@@ -341,6 +342,29 @@ static uint64_t pkg_hash(const uint8_t *m, size_t n) {   // FNV-1a over 8-byte w
     for (; i < n; i++) h = (h ^ m[i]) * 1099511628211ull;
     return h;
 }
+// Diagnostic DM_NVN_ZBLOCK=1: all-zero 16-byte blocks of each ASTC texture uploaded (an all-zero ASTC block decodes as the error colour, magenta; the zero-block census
+// is the Mac's, nvn_mtl.m zblock_on / zb_report, carried to the Vulkan host). pkg_upload_ counts each level's zero blocks of the deswizzled bytes, and the packaged
+// path's look reports the texture whose bound levels hold any (zb_report): ACT's flat magenta quads say a texture whose content never arrived. DM_NVN_ZBLOCK=<folder>
+// also dumps the raw storage of the first such texture of each format and size (up to 16), zb_<serial>.bin
+extern uint64_t g_tex_frame;   // presents so far (the [zb] line's)
+static int zblock_on(void) { static int v = -1; if (v < 0) { v = getenv("DM_NVN_ZBLOCK") != NULL; if (v) VKLOG("DM_NVN_ZBLOCK: counting all-zero blocks of ASTC textures at upload (diagnostic)"); } return v; }
+static uint64_t g_zb_ser; static uint32_t g_zb[16], g_zb_tot[16]; static int g_zb_n;
+static void zb_report(const tex_t *t, unsigned base, const char *why) {
+    if (!zblock_on() || g_zb_ser != t->serial) return;
+    int bad = 0; for (int l = (int)base; l < g_zb_n; l++) bad |= g_zb[l] != 0;
+    g_zb_ser = 0; if (!bad) return;
+    static int nl; if (nl++ >= 400) return;
+    char b[512]; size_t o = 0; int sp = t->pool && nvn_sparse_pool(t->pool);
+    for (int l = 0; l < g_zb_n && o < sizeof b - 48; l++) { uint64_t lo = nvn_tex_level_offset(&t->d, (unsigned)l), hi = l + 1 < (int)t->d.levels ? nvn_tex_level_offset(&t->d, (unsigned)l + 1) : t->L.size;
+        o += (size_t)snprintf(b + o, sizeof b - o, " L%d %u/%u%s", l, g_zb[l], g_zb_tot[l], sp && !nvn_sparse_mapped(t->pool, (uint64_t)(uintptr_t)t->mem + lo, hi - lo) ? " unmapped" : ""); }
+    VKLOG("[zb] %s ser=%llu format %#x %ux%u levels %u flags %#x mem=%p size %#llx sparse %d bound from level %u present %llu:%s", why, (unsigned long long)t->serial, t->d.format, t->d.width, t->d.height, t->d.levels,
+         t->d.flags, t->mem, (unsigned long long)t->L.size, sp, base, (unsigned long long)g_tex_frame, b);
+    const char *dir = getenv("DM_NVN_ZBLOCK"); static int nd; static uint64_t seen[16];   // DM_NVN_ZBLOCK=<folder>: the raw storage of the first such texture of each format and size (up to 16)
+    uint64_t kind = (uint64_t)t->d.format << 48 | (uint64_t)t->d.width << 24 | t->d.height; int dup = 0; for (int i = 0; i < nd; i++) dup |= seen[i] == kind;
+    if (dir && dir[0] == '/' && nd < 16 && !dup) { seen[nd] = kind; uint64_t n = sp ? (t->L.size > 2u << 20 ? 2u << 20 : t->L.size) : t->L.size; uint8_t *m = malloc(n); char fp[1024]; FILE *fil;
+        if (m) { if (sp) nvn_sparse_copy(t->pool, m, (uint64_t)(uintptr_t)t->mem, n); else memcpy(m, t->mem, n);
+            snprintf(fp, sizeof fp, "%s/zb_%llu.bin", dir, (unsigned long long)t->serial); if ((fil = fopen(fp, "wb"))) { fwrite(m, 1, n, fil); fclose(fil); nd++; } free(m); }
+        VKLOG("[zb] ser=%llu: block height log2 %d (packaged %d), stride %u, depth %u, target %d, samples %d", (unsigned long long)t->serial, (int)t->L.tileH, t->d.pkg_block_h, t->d.stride, t->d.depth, t->d.target, t->d.samples); } }
 // The write protection and the hash an upload stamps, without the upload itself: a texture whose image the GPU already drew into keeps that drawing until the CPU writes
 // its storage again -- a first upload would put the CPU's older bytes over the GPU's (the guard lin_copy kept for a GPU-written LINEAR texture). The hash is taken for a
 // gpu_w image only: the keep-check below reads it, and a stream the CPU fills is never hashed back (a zero-copy pool's uncached reads run at 1.3 GB/s)
@@ -376,6 +400,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
     if (!bpb) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
+    int zb = zblock_on() && t->d.format >= 0x79 && t->d.format <= 0x94; if (zb) { g_zb_ser = t->serial; g_zb_n = im->levels < 16 ? (int)im->levels : 16; memset(g_zb, 0, sizeof g_zb); memset(g_zb_tot, 0, sizeof g_zb_tot); }
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
         uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh; size_t pitch = (size_t)bx * bpb, slab = pitch * by * z;
@@ -386,6 +411,9 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track
                 size_t stride = t->d.stride ? t->d.stride : pitch;
                 for (uint32_t y = 0; y < by * z; y++) memcpy(dst + y * pitch, mem + (size_t)y * stride, pitch);
             } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) { free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return; }
+            if (zb && lv < 16 && slab >= 16) { const uint64_t *q = (const uint64_t *)dst; size_t nb = slab / 16;   // the deswizzled compressed blocks: an all-zero one decodes as the error colour
+                for (size_t i = 0; i < nb; i++) g_zb[lv] += !(q[2 * i] | q[2 * i + 1]);
+                g_zb_tot[lv] += (uint32_t)nb; }
             if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
             VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -478,7 +506,7 @@ static vkimg_t *vk_tex_(const tex_t *t) {
         if (packaged_tex(t) || (im->packaged && !im->gpu_w) || (first && nvn_ft_written(t))) content = TEX_CONTENT_TRACKED;
         else if (first) content = cpu_content_tex(t, f);
     }
-    if (content == TEX_CONTENT_INITIAL) pkg_upload(im, t, f, 0);
+    if (content == TEX_CONTENT_INITIAL) { pkg_upload(im, t, f, 0); zb_report(t, 0, "initial"); }
     else if (content == TEX_CONTENT_TRACKED) {
         im->pkg_used = g_tex_frame;
         if (!im->packaged) {
@@ -486,10 +514,10 @@ static vkimg_t *vk_tex_(const tex_t *t) {
             // the image holds a GPU drawing over this storage already (a render target, a copy, a compute write): keep it until the CPU writes the storage
             // (pkg_protect_only above; a first upload would put the CPU's older bytes over the GPU's), as lin_copy kept a GPU-written LINEAR texture's
             if (im->gpu_w && !sparse_tex(t)) pkg_protect_only(im, t);
-            else pkg_upload(im, t, f, 1);
+            else { pkg_upload(im, t, f, 1); zb_report(t, 0, "upload"); }
         } else {
             uint64_t now = nvn_dirty_now();
-            if (im->pkg_sparse) { if (nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp)) pkg_upload(im, t, f, 1); }   // mapped or written since
+            if (im->pkg_sparse) { if (nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp)) { pkg_upload(im, t, f, 1); zb_report(t, 0, "re-upload"); } }   // mapped or written since
             else if (now != im->pkg_seen && nvn_dirty_since_span(im->pkg_span, t->mem, t->L.size, im->pkg_stamp)) {   // pages written since the upload
                 // The GPU wrote the image since (a compute shader's image stores, a copy, a render) and its storage still holds the bytes of the upload: the writes were around
                 // it on shared pages, and an upload would put the CPU's bytes over the GPU's. Monster Hunter Rise's spot light profiles (512x1x64 R16F, written by a compute
@@ -497,7 +525,7 @@ static vkimg_t *vk_tex_(const tex_t *t) {
                 // those lights (the character maker, cutscenes) came out black. A sparse texture has no memory at t->mem to hash (it takes the branch above)
                 if (im->gpu_w && pkg_hash(t->mem, t->L.size) == im->pkg_hash) { nvn_dirty_protect(t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_released = 0;
                     static int nl; if (nl++ < 16) VKLOG("texture %ux%u nvn format %#x at %p: its pages were written, its bytes are as uploaded and the GPU wrote it: kept", t->d.width, t->d.height, t->d.format, (const void *)t->mem); }
-                else pkg_upload(im, t, f, 1);
+                else { pkg_upload(im, t, f, 1); zb_report(t, 0, "re-upload"); }
             }
             im->pkg_seen = now;
         }
