@@ -201,7 +201,10 @@ HLE_FORCE("_ZN2nn2os21AllocateAddressRegionEPmm", "passed straight to the SDK; t
 // allows (Pokémon Legends: Arceus 1.1.1: Initialize(nullptr, 32 GB) from nninitStartup, main+0x2779d8c; the SDK's AllocateAddressRegion refused it and nninitStartup reached Break at
 // sdk+0x39fb54). With a null address and a size that does not fit, the size becomes what the alias region has room for: less the regions made so far, the SDK's 62 MB node area (the
 // node-area cut, sdk_patches.py) and 256 MB for the regions made after it, in 32 MB steps (upstream's host rule, "StandardAllocators over 12 to 62 GB of address space"). The SDK lays out
-// the region and its CentralHeap from that size, and the pool, not the region, bounds what the heap maps. A request that fits is passed as it is
+// the region and its CentralHeap from that size, and the pool, not the region, bounds what the heap maps. A request that fits is passed as it is: how much the game reserves beside
+// StandardAllocator's region is in no log, so a game whose later regions do not fit then (Unity reserves its own pools after nninitStartup hands pool − used to the allocator) caps
+// the reservation itself with the profile key stdalloc_cap (upstream's key, dm/games/README.md: Another Crab's Treasure reserves about 1 GB more beside a 3.14 GB reservation that
+// fits the 4.375 GB alias region, and crashes writing through null past it) — as upstream's hle_svc.c does, a set cap wins over the room there is, and a request within it passes as it is
 static void (*g_sa_init)(void *, void *, size_t), (*g_sa_init_b)(void *, void *, size_t, bool);
 static pthread_once_t g_sa_init_once = PTHREAD_ONCE_INIT;
 static void sa_init_find(void) {
@@ -211,6 +214,11 @@ static void sa_init_find(void) {
 }
 static size_t sa_cap(void *addr, size_t size) {
     if (addr) return size;
+    if (DM_GAME_STDALLOC_CAP) {   // the profile's stdalloc_cap: what the game reserves beside StandardAllocator's region is in no log, so the room the alias region has is not it
+        if (size <= DM_GAME_STDALLOC_CAP) return size;
+        LOG("em] StandardAllocator::Initialize(nullptr, %.2f GB): %.2f GB of address space, the profile's stdalloc_cap", size / 1073741824.0, DM_GAME_STDALLOC_CAP / 1073741824.0);
+        return (size_t)DM_GAME_STDALLOC_CAP;
+    }
     uint8_t *al; size_t ac; uint64_t mapped; svc_alias_range(&al, &ac, &mapped);
     pthread_mutex_lock(&g_ar_mu); uint64_t used = g_ar_bytes; pthread_mutex_unlock(&g_ar_mu);
     uint64_t keep = used + 0x3e00000 + 0x10000000, room = ac > keep ? (ac - keep) & ~(uint64_t)0x1ffffff : 0;
