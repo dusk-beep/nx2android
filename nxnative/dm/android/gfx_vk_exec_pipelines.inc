@@ -40,6 +40,7 @@ typedef struct {
     uint32_t clip_neg1, alt, fdz, dual, gs_split;   // fdz: fragment depth; dual: dual-source blending; gs_split: separated geometry effects/rasterization
     uint64_t um[3], im[3];   // each stage's sampled bindings given integer views (vk_shader_module)
     uint32_t atest, aref;    // NVN alpha test (DM_VK_ALPHA_TEST): function NEVER 1 .. GEQUAL 7, 0 off; the reference's float bits
+    uint32_t prov_last;      // last-vertex provoking for flat inputs (the last vertex supplies them; 0: the first, Vulkan's default)
 } pkey;
 static nvn_hmap g_pipes = {.klen = sizeof(pkey)}; static pthread_mutex_t g_pipe_mu = PTHREAD_MUTEX_INITIALIZER;   // the replay thread and the prewarm threads
 static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg[3]);
@@ -130,7 +131,7 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
 // ---- pipeline prewarm: every pipeline the game needed is recorded (DM_ROOT/vk_pipelines.bin) and made again at the next boot on background
 // threads, before the game reaches it, so a scene seen once never stalls a frame on a pipeline compile again (the driver's compile, not the
 // pipeline cache's lookup, is the cost: tens of milliseconds per pipeline on Adreno). DM_VK_NOPREWARM=1 turns it off.
-#define PIPE_MAGIC 0x34455050u   // "PPE4"; the alpha test (atest, aref) is in the key. PPE3: geometry effects/rasterization have separate pipeline keys
+#define PIPE_MAGIC 0x35455050u   // "PPE5"; prov_last joined the key after the alpha test (atest, aref). PPE4: the alpha test is in the key
 // debug_mode shifted the key's fields without changing its padded size; PPE1 prewarm records otherwise decoded as 76 colour targets and crashed Adreno at startup.
 static FILE *g_prec;
 // The records are written by a thread of their own: a flush to the app's files folder (FUSE) took tens of milliseconds, and made under g_pipe_mu it held up the replay's
@@ -164,12 +165,14 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
 #define PIPE_MAGIC_PPE1 0x31455050u
 #define PIPE_MAGIC_PPE2 0x32455050u
 #define PIPE_MAGIC_PPE3 0x33455050u
+#define PIPE_MAGIC_PPE4 0x34455050u
 _Static_assert(__builtin_offsetof(pkey, debug_mode) == 56 && __builtin_offsetof(pkey, gs_split) == 944 && __builtin_offsetof(pkey, um) == 952 &&
-               __builtin_offsetof(pkey, atest) == 1000 && sizeof(pkey) == 1008, "pkey changed: update pipe_upgrade's PPE1 / PPE2 / PPE3 offsets and PIPE_MAGIC");
-static size_t pipe_old_size(uint32_t magic) { return magic == PIPE_MAGIC_PPE3 ? 1000 : magic == PIPE_MAGIC_PPE1 || magic == PIPE_MAGIC_PPE2 ? 992 : 0; }
+               __builtin_offsetof(pkey, atest) == 1000 && __builtin_offsetof(pkey, prov_last) == 1008 && sizeof(pkey) == 1016, "pkey changed: update pipe_upgrade's PPE1 / PPE2 / PPE3 / PPE4 offsets and PIPE_MAGIC");
+static size_t pipe_old_size(uint32_t magic) { return magic == PIPE_MAGIC_PPE4 ? 1008 : magic == PIPE_MAGIC_PPE3 ? 1000 : magic == PIPE_MAGIC_PPE1 || magic == PIPE_MAGIC_PPE2 ? 992 : 0; }
 static void pipe_upgrade(uint32_t magic, const uint8_t *o, pkey *k) {   // a record of an earlier host (pipe_old_size bytes) as this host's key (new fields 0: alpha test off)
     uint8_t *n = (uint8_t *)k; memset(n, 0, sizeof *k);
-    if (magic == PIPE_MAGIC_PPE3) memcpy(n, o, 1000);
+    if (magic == PIPE_MAGIC_PPE4) memcpy(n, o, 1008);
+    else if (magic == PIPE_MAGIC_PPE3) memcpy(n, o, 1000);
     else if (magic == PIPE_MAGIC_PPE2) { memcpy(n, o, 944); memcpy(n + 952, o + 944, 48); }
     else { memcpy(n, o, 56); memcpy(n + 60, o + 56, 884); memcpy(n + 952, o + 944, 48); }   // PPE1
 }
@@ -355,7 +358,8 @@ static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshade
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, (VkPrimitiveTopology)k->topo, k->restart};
     VkPipelineViewportDepthClipControlCreateInfoEXT dcc = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT, NULL, k->clip_neg1};
     VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, k->clip_neg1 && V.has_depth_clip_ctl ? &dcc : NULL, 0, 1, NULL, 1, NULL};
-    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, k->depth_clamp, k->raster_discard,
+    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT pvs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT, NULL, VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT};   // nvnCommandBufferSetProvokingVertexMode
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, k->prov_last ? &pvs : NULL, 0, k->depth_clamp, k->raster_discard,
         k->mode == 0 ? VK_POLYGON_MODE_POINT : k->mode == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL, k->cull, k->front ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE,
         k->bias_en, 0, 0, 0, 1.0f};
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, (VkSampleCountFlagBits)k->samples, 0, 0, NULL, k->a2c, 0};

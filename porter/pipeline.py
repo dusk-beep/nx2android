@@ -959,7 +959,6 @@ class Port:
         nsp.rewrite(PY, NXNATIVE, self.game / 'ExeFS', self.patched, dict(self.env, DM_TARGET='android'), self.logs, self.g)
         if self.derived or self.provisional:   # the keys that need the rewritten modules (upstream's provisional steps)
             nsp.provisional_prep(PY, NXNATIVE, self.env, self.logs, self.g)
-            self.g = nsp.refine_after_rewrite(self.g, self.game, self.patched)
             if self.provisional and profile_guess.heap_check_needed(self.game / 'ExeFS') and not nsp.heap_checked(self.g):
                 say('[RED] no heap check: it boots the game in the Mac host; the provisional profile keeps its guessed heap keys')
 

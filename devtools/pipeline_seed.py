@@ -5,23 +5,25 @@ other runs have seen without a pipeline compile in the frame (20-35 ms each on A
 
   python devtools/pipeline_seed.py OUT.bin RECORD.bin [RECORD.bin ...]
 
-Records of earlier hosts are converted as the host converts them (gfx_vk_exec_pipelines.inc pipe_upgrade): PPE3 (1000-byte keys, no alpha test), PPE2
+Records of earlier hosts are converted as the host converts them (gfx_vk_exec_pipelines.inc pipe_upgrade): PPE4 (1008-byte keys, no prov_last), PPE3 (1000-byte keys, no alpha test), PPE2
 (992-byte keys, no gs_split) and PPE1 (no debug_mode either). Every key is kept once, and a key that does not decode sanely (more colour targets or vertex attributes than a pipeline has) is left out:
 that would mean the offsets below no longer match the host's pkey.
 """
 import struct, sys
 from pathlib import Path
 
-MAGIC = {b'PPE1': 1, b'PPE2': 2, b'PPE3': 3, b'PPE4': 4}
-KEY4 = 1008   # sizeof(pkey) of a PPE4 host (the host's _Static_assert pins it, with debug_mode at 56, gs_split at 944, um at 952, atest at 1000)
+MAGIC = {b'PPE1': 1, b'PPE2': 2, b'PPE3': 3, b'PPE4': 4, b'PPE5': 5}
+KEY5 = 1016   # sizeof(pkey) of this host (the host's _Static_assert pins it, with debug_mode at 56, gs_split at 944, um at 952, atest at 1000, prov_last at 1008)
+KEY4 = 1008   # a PPE4 key: a PPE5 key without prov_last (the last vertex supplies flat inputs; 0, Vulkan's default)
 KEY3 = 1000   # a PPE3 key: a PPE4 key without atest / aref
-SIZE = {1: 992, 2: 992, 3: KEY3, 4: KEY4}
+SIZE = {1: 992, 2: 992, 3: KEY3, 4: KEY4, 5: KEY5}
 
 
 def upgrade(ver, rec):
-    """one record of a PPE<ver> file as a PPE4 key (bytes; the alpha test off in older records)"""
-    if ver == 4: return rec
-    n = bytearray(KEY4)
+    """one record of a PPE<ver> file as a PPE5 key (bytes; the alpha test off in older records, prov_last off)"""
+    if ver == 5: return rec
+    if ver == 4: return rec + b'\0' * (KEY5 - KEY4)   # prov_last off (the first vertex, Vulkan's default)
+    n = bytearray(KEY5)
     if ver == 3: n[0:KEY3] = rec
     elif ver == 2: n[0:944] = rec[0:944]; n[952:1000] = rec[944:992]
     else: n[0:56] = rec[0:56]; n[60:944] = rec[56:940]; n[952:1000] = rec[944:992]
@@ -57,7 +59,7 @@ def main(argv):
             if k in seen: continue
             seen.add(k); keys.append(k); new += 1
         print(f'{p}: PPE{ver}, {len(recs):,} records, {new:,} new keys' + (f', {bad:,} that do not decode (left out)' if bad else ''))
-    out.write_bytes(b'PPE4' + struct.pack('<I', KEY4) + b''.join(keys))
+    out.write_bytes(b'PPE5' + struct.pack('<I', KEY5) + b''.join(keys))
     print(f'{out}: {len(keys):,} pipelines ({out.stat().st_size:,} bytes)')
 
 

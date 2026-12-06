@@ -6,6 +6,7 @@
 //   Version 1 keeps every image in VK_IMAGE_LAYOUT_GENERAL after its first use, ordered by whole-pipeline barriers.
 #include "gfx_vk.h"
 #include "nvn_tex.h"
+#include "game_profile.h"   // DM_GAME_ANDROID_LIN_PACKAGED (lin_copy, below)
 #include "../gfx/tex/nvn_deswizzle.h"
 #include "nvn_hmap.h"
 #include <string.h>
@@ -333,6 +334,11 @@ int nvn_sparse_pool(const void *pool); uint64_t nvn_sparse_gen(void); uint64_t n
 int nvn_sparse_since(const void *pool, uint64_t a, uint64_t n, uint64_t gen, uint64_t stamp); void nvn_sparse_protect(const void *pool, uint64_t a, uint64_t n);
 static int sparse_tex(const tex_t *t) { return t->pool && nvn_sparse_pool(t->pool); }
 uint64_t g_pkg_n, g_pkg_bytes, g_pkg_ns;   // packaged texture uploads: count, bytes, CPU time (the replay's per-frame line)
+static uint64_t g_pkg_first, g_pkg_re;   // first uploads and re-uploads apart (the [nvn] stats line, as nvn_mtl.m's own pair)
+uint64_t g_cw_n;   // every CPU-written mark (mtl_tex_cpu_written below; the frame-300 registration line, hle_nvn.c, reports it through mtl_tex_mark_count)
+void mtl_pkg_stats(uint64_t *u, uint64_t *r) { *u = g_pkg_first; *r = g_pkg_re; }   // the strong one: gfx_common.c's stub is weak
+uint64_t mtl_tex_mark_count(void) { return g_cw_n; }   // as above
+uint64_t mtl_upload_bytes(void) { return g_pkg_bytes; }   // as above
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track_writes);
 static uint64_t pkg_hash(const uint8_t *m, size_t n) {   // FNV-1a over 8-byte words
     uint64_t h = 1469598103934665603ull; size_t i = 0;
@@ -340,8 +346,18 @@ static uint64_t pkg_hash(const uint8_t *m, size_t n) {   // FNV-1a over 8-byte w
     for (; i < n; i++) h = (h ^ m[i]) * 1099511628211ull;
     return h;
 }
+// The write protection and the hash an upload stamps, without the upload itself: a texture whose image the GPU already drew into keeps that drawing until the CPU writes
+// its storage again -- a first upload would put the CPU's older bytes over the GPU's (the guard lin_copy kept for a GPU-written LINEAR texture). The hash is taken for a
+// gpu_w image only: the keep-check below reads it, and a stream the CPU fills is never hashed back (a zero-copy pool's uncached reads run at 1.3 GB/s)
+static void pkg_protect_only(vkimg_t *im, const tex_t *t) {
+    nvn_dirty_protect(t->mem, t->L.size);
+    im->pkg_stamp = nvn_dirty_now(); im->pkg_span = nvn_dirty_span(t->mem, t->L.size); im->pkg_seen = im->pkg_stamp;
+    im->pkg_mem = t->mem; im->pkg_len = t->L.size; im->pkg_released = 0;
+    if (im->gpu_w) im->pkg_hash = pkg_hash(t->mem, t->L.size);
+}
 static void pkg_upload(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track_writes) {
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
+    if (im->packaged) g_pkg_re++; else g_pkg_first++;   // the frame-300 stats line (hle_nvn.c through mtl_pkg_stats)
     pkg_upload_(im, t, f, track_writes);
     clock_gettime(CLOCK_MONOTONIC, &b); g_pkg_ns += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); g_pkg_n++; g_pkg_bytes += t->L.size;
 }
@@ -362,11 +378,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track
         { static int n; const char *e = getenv("DM_VK_LOG_SPARSE"); if (e && atoi(e) && n < 400) { n++;   // which sparse textures are read, and how much of them was not mapped yet
             VKLOG("sparse upload: serial %llu %ux%ux%u format %#x levels %u flags %#x size %#llx mem %p pool %p tileH %u: %#llx bytes not mapped%s", (unsigned long long)t->serial, t->d.width, t->d.height,
                   t->d.depth, t->d.format, im->levels, t->d.flags, (unsigned long long)t->L.size, (const void *)t->mem, t->pool, t->L.tileH, (unsigned long long)miss, im->packaged > 1 ? " (again)" : ""); } }
-    } else if (track_writes) {
-        nvn_dirty_protect(t->mem, t->L.size);
-        im->pkg_stamp = nvn_dirty_now(); im->pkg_span = nvn_dirty_span(t->mem, t->L.size); im->pkg_seen = im->pkg_stamp;
-        im->pkg_mem = t->mem; im->pkg_len = t->L.size; im->pkg_released = 0; im->pkg_hash = pkg_hash(t->mem, t->L.size);
-    }
+    } else if (track_writes) pkg_protect_only(im, t);
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
     if (!bpb) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
@@ -475,8 +487,13 @@ static vkimg_t *vk_tex_(const tex_t *t) {
     if (content == TEX_CONTENT_INITIAL) pkg_upload(im, t, f, 0);
     else if (content == TEX_CONTENT_TRACKED) {
         im->pkg_used = g_tex_frame;
-        if (!im->packaged) { im->packaged = 1; pkg_upload(im, t, f, 1); }
-        else {
+        if (!im->packaged) {
+            im->packaged = 1;
+            // the image holds a GPU drawing over this storage already (a render target, a copy, a compute write): keep it until the CPU writes the storage
+            // (pkg_protect_only above; a first upload would put the CPU's older bytes over the GPU's), as lin_copy kept a GPU-written LINEAR texture's
+            if (im->gpu_w && !sparse_tex(t)) pkg_protect_only(im, t);
+            else pkg_upload(im, t, f, 1);
+        } else {
             uint64_t now = nvn_dirty_now();
             if (im->pkg_sparse) { if (nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp)) pkg_upload(im, t, f, 1); }   // mapped or written since
             else if (now != im->pkg_seen && nvn_dirty_since_span(im->pkg_span, t->mem, t->L.size, im->pkg_stamp)) {   // pages written since the upload
@@ -552,7 +569,7 @@ void vk_tex_drop_pool(const void *pool) {   // the pool is finalized: its textur
 }
 // CPU-written textures (WriteTexels / a dirty first use): packaged from now on
 static nvn_hmap g_cpu_written = {.klen = sizeof(uint64_t)}; static pthread_mutex_t g_cw_mu = PTHREAD_MUTEX_INITIALIZER;
-void mtl_tex_cpu_written(const tex_t *t) { if (!t->serial) return; pthread_mutex_lock(&g_cw_mu); nvn_hm_put(&g_cpu_written, &t->serial, (void *)1); pthread_mutex_unlock(&g_cw_mu); }
+void mtl_tex_cpu_written(const tex_t *t) { if (!t->serial) return; pthread_mutex_lock(&g_cw_mu); nvn_hm_put(&g_cpu_written, &t->serial, (void *)1); g_cw_n++; pthread_mutex_unlock(&g_cw_mu); }   // g_cw_n: declared above, with the other counters
 // Linear textures (LINEAR) in a pool are their storage on the Switch: the CPU writes the pool memory and the GPU reads it (Metal's tex_linear makes them on the pool buffer).
 // Hades II rasterizes its glyphs on the CPU into a 1024x1216 R8 IMAGE|LINEAR atlas (pool CPU_UNCACHED|GPU_CACHED, no flush, no WriteTexels) and decodes its Bink movies
 // into linear planes: as GPU-only images of zeros all text, the title art and the movies were blank. A Vulkan image cannot be bound to the pool's memory (a dedicated
@@ -560,12 +577,39 @@ void mtl_tex_cpu_written(const tex_t *t) { if (!t->serial) return; pthread_mutex
 // The packaged path (CPU upload, re-upload on written pages) is the fallback; as the only path the page faults of the CPU's writes cost Hades II about 120 a frame and
 // 2 million while loading. Not LINEAR_RENDER_TARGET: the GPU draws into those, and a copy from storage would replace what it drew
 static int linear_tex(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) == NVN_TEXTURE_FLAGS_LINEAR; }
+// DM_VK_LIN_PACKAGED (a profile's env row, an env.txt line on the device; DM_GAME_ANDROID_LIN_PACKAGED, the same row in game.tsv, is its compiled default): linear
+// pool textures -- the pure LINEAR ones and the LINEAR_RENDER_TARGET ones the CPU fills and the GPU never draws into -- take the packaged path (upload at the record,
+// write-protect the storage, re-upload the written pages) instead of lin_copy's live copy from the pool buffer when the submission executes. The row is an env for a
+// reason: a port made before the game.tsv row keeps the define out of its game_profile.h (a header that lacks a row is a port porter/host.py accepts, ADDED_DEFINES),
+// so the compiled gate never switched in a port that was not made again, and MIO's sixth retest (v0.4.0-377-gc2f3ecaa, the log sent as mio-black.log) still had
+// lin_copy carrying the streams -- the packaged upload line read 0.14 MB in the window that loaded the game's first zones, hundreds of MB of them -- and the black
+// patches that move with the camera the fourth retest's analysis described. Whether the streams are pure LINEAR or LINEAR_RENDER_TARGET the row takes both
+static int lin_packaged_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_VK_LIN_PACKAGED"); on = e ? !!atoi(e) : !!DM_GAME_ANDROID_LIN_PACKAGED;
+        if (on) VKLOG("linear pool textures take the packaged path (DM_VK_LIN_PACKAGED; DM_GAME_ANDROID_LIN_PACKAGED is its compiled default)"); }
+    return on;
+}
+uint64_t g_lin_n, g_lin_bytes;   // lin_copy's live copies: count, bytes (the replay's per-frame line says what the packaged path left to them)
 // lin_copy takes LINEAR_RENDER_TARGET textures too: Super Mario Bros. Wonder's CPU writes its sky's four 64x1 RGBA16F gradients straight into such textures (NVN flags 0x40)
 // that nothing draws into, and as GPU-only images of zeros the sky drew diagonal bands of saturated colour over every level. What the GPU draws into one (gpu_w) stays, as for a
 // cleared or copied linear texture, until the CPU writes its storage again. The packaged path (linear_tex) still leaves them out: a re-upload there would replace a drawing
 static int linear_storage(const tex_t *t) { return t->pool && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)); }
 extern uint64_t g_up_gen;
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = the image holds its storage as of this upload buffer
+    // DM_VK_LIN_PACKAGED (a profile's env row; DM_GAME_ANDROID_LIN_PACKAGED, the same row in game.tsv, is its compiled default): a linear pool texture
+    // (linear_storage, the pure LINEAR ones and the LINEAR_RENDER_TARGET ones alike -- which of the two a game's streams are is not in any log) takes the packaged
+    // path instead (lin_packaged_on above). This copy runs when the submission executes, and reads the live pool buffer then: a game that streams its textures
+    // through staging pools no GPU fence holds -- MIO: Memories in Orbit writes each streamed texture's bytes into the pool itself (no NVN upload call, so
+    // android_b2t_snap's record-time snapshot never sees them) and wraps its staging over the last upload's bytes the moment the next one is written -- has the
+    // ring wrapped many times over when a load burst finally runs this copy, and the late copy reads the later upload's bytes into the earlier texture for good:
+    // the black patches that move with the camera, a zone re-streamed repairing one and corrupting the next (v0.4.0-375-g0a6d54b; the streams are single-level
+    // pitch-linear textures -- the only content-carrying path left, the packaged and b2t counters stayed 0 all run). The packaged path uploads the bytes at the record
+    // and re-uploads only the pages the game writes again, in submission order, so a read sees its own submission's bytes however late the GPU runs
+    // (DM_VK_NO_ZEROCOPY ordered every pool this way too, at 3 fps in the streams: every copied pool holds a shadow and a baseline, and its dirtied blocks are merged
+    // twice a submission -- v0.4.0-377-gda300e2), and it keeps a GPU-drawn image's own drawing (pkg_protect_only, the guard this kept for a GPU-written LINEAR
+    // texture). A multi-level LINEAR texture already takes the packaged path (declined below); the row makes the common single-level one do the same
+    if (lin_packaged_on() && linear_storage(t)) return 0;
     if (!linear_storage(t) || im->levels != 1 || im->d != 1 || im->layers != 1 || f->bw > 1 || f->bh > 1 || !f->bpb || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) return 0;
     size_t stride = t->d.stride ? t->d.stride : (size_t)im->w * f->bpb; VkBuffer b; VkDeviceSize o;
     if (stride % f->bpb || stride < (size_t)im->w * f->bpb || !vk_buf_at((uint64_t)(uintptr_t)t->mem, (uint64_t)stride * (im->h - 1) + (uint64_t)im->w * f->bpb, &b, &o) || o % f->bpb) return 0;
@@ -580,6 +624,7 @@ static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = th
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) vk_tex_prepare(cb, im);
     VkBufferImageCopy r = {o, (uint32_t)(stride / f->bpb), 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {im->w, im->h, 1}};
     vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    g_lin_n++; g_lin_bytes += len;   // the replay's per-frame line: what the packaged path left to the live copies
     return 1;
 }
 // A texture the CPU filled before its first use, as nxnative's tex_cpu_content (nvn_mtl.m) takes it: a sampled block-compressed texture (BC and ASTC are not colour-renderable, so
@@ -614,8 +659,16 @@ static int cpu_content_tex(const tex_t *t, const vkfmt_t *f) {
     int guest_comp = f->compressed || f->dec;
     // COMPRESSIBLE leaves out what the GPU may render into, which a block-compressed format never is: there the flag says nothing about who wrote the storage. With the
     // profile's tex_cpu_uncached it does not leave such a texture out: Cardfight!! Vanguard Dear Days 2 sets the flag on every texture and copies its BC7 font arrays
-    // (1024x1024, 4 to 18 layers) into CPU-uncached pools with no flush; left out, they were images of zeros and no text was drawn anywhere
-    if (t->d.flags & ((DM_GAME_TEX_CPU_UNCACHED && guest_comp ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE) | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
+    // (1024x1024, 4 to 18 layers) into CPU-uncached pools with no flush; left out, they were images of zeros and no text was drawn anywhere. With tex_dirty_upload it does
+    // not either (MIO: Memories in Orbit streams its zones that way -- the bytes written into the pool with plain CPU stores after the texture's creation, the flag set:
+    // left out, every streamed texture was a GPU-only image of zeros, the black zones), and a texture whose image the GPU drew into keeps its drawing either way
+    // (pkg_protect_only in the tracked branch below). The eighth retest (v0.4.0-409-g1bf061e5, mio-new.txt) showed the zones' streams are UNCOMPRESSED with the flag set,
+    // which the block-compressed reading never exempted: with the tracking on (the compiled row, or its env row for a port made before it -- the row's own trap, android.tsv
+    // notes) the flag is left out whatever the format, and a texture the GPU does render into keeps its drawing by the guards below either way
+    static int track_env = -1; if (track_env < 0) { const char *e = getenv("DM_NVN_TEX_DIRTY"), *f = getenv("DM_NVN_TEX_FLUSH");
+        track_env = (e && atoi(e)) || (f && atoi(f)); }
+    int comp_flag_ok = (DM_GAME_TEX_CPU_UNCACHED || DM_GAME_TEX_DIRTY_UPLOAD || track_env) && (guest_comp || track_env);
+    if (t->d.flags & ((comp_flag_ok ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE) | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
     int no_cpu = (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) != 0;
     int initial_only = 0;
     // IMAGE (a render target or storage image) does not exclude a compressed texture: BC and ASTC are neither, so its bytes at first use are the CPU's.
@@ -648,7 +701,7 @@ static int cpu_content_tex(const tex_t *t, const vkfmt_t *f) {
     return TEX_CONTENT_TRACKED;
 }
 static int packaged_tex(const tex_t *t) {
-    if (t->has_layout || linear_tex(t) || sparse_tex(t)) return 1;
+    if (t->has_layout || linear_tex(t) || sparse_tex(t) || (lin_packaged_on() && linear_storage(t))) return 1;   // DM_VK_LIN_PACKAGED: a LINEAR_RENDER_TARGET texture the CPU fills too
     pthread_mutex_lock(&g_cw_mu); int r = nvn_hm_get(&g_cpu_written, &t->serial) != NULL; pthread_mutex_unlock(&g_cw_mu);
     return r;
 }
@@ -677,7 +730,28 @@ void vk_tex_release_drain(void) {   // the replay thread, at each submission (vk
     g_ncwrel = o;
     pthread_mutex_unlock(&g_cw_mu);
 }
-int mtl_tex_gpu_owned(uint64_t serial) { (void)serial; return 0; }
+// The GPU owns the texture's content: an image over its storage was drawn into, copied into or written by shaders (gpu_w), so an upload from guest memory would put stale bytes over it.
+// nvn_ft_poll (hle_nvn.c) asks this before it marks a texture CPU-written. The Mac answers by its host texture's usage (render target / shader-writable); this backend answers by
+// evidence: gpu_w is set when the GPU actually wrote the image (a pass, a copy, a storage-image bind, a BC block stand-in), and a texture no write has reached yet may be marked and
+// uploaded -- an upload before the first write only replaces the zeros the write is about to fill. The stub this replaces always answered no, and a game that packs a GPU-written
+// texture (a baked noise, a render target) on a 4K page its CPU also writes would have had the poll re-upload stale guest bytes over the GPU's drawing (the Mac's guard, missing here;
+// the packaged path's own "kept" hash check covers only the pages no CPU write touched). A texture with no pool (g_by_serial) asks its image; one over a pool asks every image over
+// the same storage, for the key admits aliases
+int mtl_tex_gpu_owned(const tex_t *t) {
+    if (!t || !t->serial) return 0;
+    pthread_mutex_lock(&g_img_mu);
+    int r = 0;
+    if (!t->pool) {
+        vkimg_t *im = nvn_hm_get(&g_by_serial, &t->serial);
+        r = im && im->gpu_w;
+    } else for (uint32_t i = 0; i < g_by_key.cap && !r; i++) {
+        vkimg_t *im = g_by_key.vals[i];
+        if (!im || im->pool != (uint64_t)(uintptr_t)t->pool) continue;
+        if (im->off < t->off + (int64_t)t->L.size && t->off < im->off + im->size) r = im->gpu_w != 0;
+    }
+    pthread_mutex_unlock(&g_img_mu);
+    return r;
+}
 
 // ---------------- views ----------------
 typedef struct vview { VkImageView v; VkImageViewType type; VkFormat fmt; uint32_t lv0, nlv, ly0, nly; VkComponentMapping swz; VkImageAspectFlags aspect; int attach; VkImageUsageFlags usage; struct vview *next; } vview;   // attach: an attachment view (its usage differs from a sampling view's)

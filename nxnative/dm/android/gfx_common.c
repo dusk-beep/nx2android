@@ -25,7 +25,8 @@ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) { (void)f; *t0 = *t1 = 
 void mtl_lc_stats(uint64_t *t, uint64_t *l) { *t = *l = 0; }
 void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) { (void)frame; (void)rss_mb; }
 uint64_t mtl_pkg_miss(void) { return 0; }
-void mtl_pkg_stats(uint64_t *u, uint64_t *r) { *u = *r = 0; }
+__attribute__((weak)) void mtl_pkg_stats(uint64_t *u, uint64_t *r) { *u = *r = 0; }   // gfx_vk_tex.c has the real one (first uploads / re-uploads)
+__attribute__((weak)) uint64_t mtl_tex_mark_count(void) { return 0; }   // as above (textures marked CPU-written)
 void mtl_res_stats(char *out, size_t n) { if (n) out[0] = 0; }
 void mtl_stats(uint64_t *p, uint64_t *d) { *p = *d = 0; }
 void mtl_ub_present(double iv) { (void)iv; }
@@ -33,7 +34,7 @@ void mtl_ubd_stats(uint64_t *d, uint64_t *c) { *d = *c = 0; }
 void mtl_ubp_stats(uint64_t *m, uint64_t *r, uint64_t *f) { *m = *r = *f = 0; }
 void mtl_ubp_why(uint64_t w[5]) { memset(w, 0, 5 * sizeof *w); }
 uint64_t mtl_udc_saved_bytes(void) { return 0; }
-uint64_t mtl_upload_bytes(void) { return 0; }
+__attribute__((weak)) uint64_t mtl_upload_bytes(void) { return 0; }   // gfx_vk_tex.c has the real one
 uint64_t mtl_upload_gpu_ns_take(void) { return 0; }
 uint64_t mtl_upload_ns_take(void) { return 0; }
 void mtl_use_stats(uint64_t *c, uint64_t *s) { *c = *s = 0; }

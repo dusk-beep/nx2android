@@ -41,7 +41,10 @@ int main(void) {
  uint8_t pixels[64]={1}; pool_t pool={0}; vkfmt_t rgba={0}, bc={1,0,0}, dec_bc={0,0,0,1};
  tex_t t={.pool=&pool,.mem=pixels,.d={.target=1,.samples=1,.width=4,.height=4,.depth=1},.L={64}};
  t.d.flags=NVN_TEXTURE_FLAGS_IMAGE; assert(cpu_content_tex(&t,&bc)==1);
- t.d.flags=NVN_TEXTURE_FLAGS_COMPRESSIBLE; assert(cpu_content_tex(&t,&bc)==DM_GAME_TEX_CPU_UNCACHED);
+ t.d.flags=NVN_TEXTURE_FLAGS_COMPRESSIBLE; assert(cpu_content_tex(&t,&bc)==(DM_GAME_TEX_CPU_UNCACHED || DM_GAME_TEX_DIRTY_UPLOAD));
+ /* tex_dirty_upload: a block-compressed texture's COMPRESSIBLE flag says nothing about who wrote its storage
+    (BC and ASTC are never colour-renderable), so with the row on such a texture is taken like a flags-0 one */
+ t.d.flags=0; assert(cpu_content_tex(&t,&bc)==1);
  pool.flags=NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS;
  t.d.flags=NVN_TEXTURE_FLAGS_IMAGE; marked=0;
  int image_content=IMAGE_ON ? TEX_CONTENT_INITIAL : TEX_CONTENT_NONE;
@@ -90,7 +93,8 @@ class CpuTexture(unittest.TestCase):
             for on in (0,1):
                 for uncached in (0,1):
                     for image in (0,1):
-                        exe=p/f'test{on}_{uncached}_{image}'
-                        subprocess.run(['cc','-std=c11',f'-DTEX2D_ON={on}',f'-DIMAGE_ON={image}',
-                                        f'-DDM_GAME_TEX_CPU_UNCACHED={uncached}',str(p/'test.c'),'-o',str(exe)],check=True)
-                        subprocess.run([str(exe)],check=True)
+                        for dirty in (0,1):
+                            exe=p/f'test{on}_{uncached}_{image}_{dirty}'
+                            subprocess.run(['cc','-std=c11',f'-DTEX2D_ON={on}',f'-DIMAGE_ON={image}',
+                                            f'-DDM_GAME_TEX_CPU_UNCACHED={uncached}',f'-DDM_GAME_TEX_DIRTY_UPLOAD={dirty}',str(p/'test.c'),'-o',str(exe)],check=True)
+                            subprocess.run([str(exe)],check=True)

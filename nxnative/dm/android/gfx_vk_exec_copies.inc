@@ -22,6 +22,16 @@ static int copy_buffer_span(const VkBufferImageCopy *r, const vkfmt_t *f, uint32
     if (image_rows > UINT64_MAX / pitch) return 0;
     return copy_span_bytes(tight, pitch, pitch * image_rows, rows, slices, span);
 }
+// DM_GAME_ANDROID_B2T_SNAP (a profile's android_b2t_snap): the snapshot budget of one submission, for the snapshot branch of copy_b2t below. The
+// scratch blocks a submission's snapshots grow are kept for the process's life (slot_recycle rewinds only their used bytes), so past this many MB a
+// submission's copies read the live pool buffer again, as they always did
+enum { B2T_SNAP_MB = 128 };
+static uint64_t g_b2t_snap_ep, g_b2t_snap_bytes;
+static int b2t_snap(uint64_t span) {   // → 1: this copy's source goes to the submission's snapshot scratch (its slot's fence gates the scratch's reuse)
+    if (g_b2t_snap_ep != g_set_epoch) { g_b2t_snap_ep = g_set_epoch; g_b2t_snap_bytes = 0; }   // one submission at a time on the replay thread (g_sub_lock)
+    if (g_b2t_snap_bytes + span > (uint64_t)B2T_SNAP_MB << 20) { static int said; if (!said++) VKLOG("[RED] buffer → texture copies past the snapshot budget of a submission (%d MB): from here they read the live pool buffer again, as they always did", B2T_SNAP_MB); return 0; }
+    g_b2t_snap_bytes += span; return 1;
+}
 static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     vk_end_pass_land();
     vkimg_t *im = vk_tex(c->tex); const vkfmt_t *f = vk_fmt(c->tex->d.format);
@@ -86,6 +96,17 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         VkBuffer sb; VkDeviceSize so; uint8_t *p = vk_scratch(out * depth, 16, &sb, &so);
         for (uint32_t z = 0; z < depth; z++) vk_bc_decode(f, raw + (size_t)z * slice, pitch, w, h, 1, p + (size_t)z * out);
         free(raw); b = sb; r.bufferOffset = so; r.bufferRowLength = 0; r.bufferImageHeight = 0;
+    } else if (to_texture && DM_GAME_ANDROID_B2T_SNAP && b2t_snap(span)) {
+        // The copy is recorded to run when the submission executes, and a load burst holds the GPU back seconds (MIO's first 3D area: frames of
+        // 2,275 and 740 ms), while the game goes on writing: Tonic streams its zones' textures through staging memory no fence holds, trusting the
+        // hardware's consumption at once (nxnative met the same on BioShock Infinite, d47fc6a3, its button icons blank), so the wrapped source put
+        // another upload's bytes into the texture for good -- the holes at the edges and the checkered black spots of the 3D areas, the tutorial
+        // (boot's few uploads, the GPU not yet behind) clean. Read the span now, once, and copy from there; the game's own fence-ordered reads
+        // (T2B, the completion side) keep the live buffer as before
+        static int noted; if (!noted++) VKLOG("buffer → texture copies read the source snapshotted at the submission (android_b2t_snap)");
+        VkBuffer sb; VkDeviceSize so; uint8_t *p = vk_scratch(span, 16, &sb, &so);
+        vk_ubd_read(c->src, span, p);
+        b = sb; r.bufferOffset = so;
     } else r.bufferOffset = o;
     if (g_watch_off >= 0) { char w[96]; snprintf(w, sizeof w, "buffer copy %s (buffer %#llx, %dx%d)", to_texture ? "destination" : "source", (unsigned long long)c->src, c->r.width, c->r.height); vk_watch(im, w); }
     if (to_texture) { vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); im->gpu_w = 1; }

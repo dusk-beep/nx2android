@@ -1,5 +1,5 @@
 """devtools/pipeline_seed.py: devices' pipeline records merged into a starter list (porter port --pipelines), and the host's PPE1 / PPE2 / PPE3 conversion it
-mirrors (gfx_vk_exec_pipelines.inc pipe_upgrade): each field lands where a PPE4 host's pkey has it, and every key is kept once."""
+mirrors (gfx_vk_exec_pipelines.inc pipe_upgrade): each field lands where this host's pkey has it, and every key is kept once."""
 import re
 import struct
 import sys
@@ -21,15 +21,15 @@ def key(ver, shader, ncol, nattr, samples):
     body = struct.pack('<3Q', shader, 0, 0) + struct.pack(f'<{u32}I', *f)
     body += b'\0' * (-len(body) % 8)   # the padding before the uint64 um / im
     body += struct.pack('<6Q', 0x11, 0, 0, 0x22, 0, 0)
-    return body + (b'\0' * 8 if ver >= 4 else b'')   # PPE4: atest, aref (alpha test off)
+    return body + (b'\0' * 8 if ver >= 4 else b'') + (b'\0' * 8 if ver >= 5 else b'')   # PPE4: atest, aref (alpha test off); PPE5: prov_last off (and the struct's padding to 8)
 
 
 class PipelineSeed(unittest.TestCase):
     def test_sizes_match_the_host(self):   # the host's _Static_assert and PIPE_MAGIC say the same as this tool
         src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_pipelines.inc').read_text(encoding='utf-8')
-        self.assertIn('sizeof(pkey) == 1008', src); self.assertIn('0x34455050u', src)
+        self.assertIn('sizeof(pkey) == 1016', src); self.assertIn('0x35455050u', src)
         self.assertEqual(len(key(1, 1, 1, 1, 1)), 992); self.assertEqual(len(key(2, 1, 1, 1, 1)), 992); self.assertEqual(len(key(3, 1, 1, 1, 1)), ps.KEY3)
-        self.assertEqual(len(key(4, 1, 1, 1, 1)), ps.KEY4)
+        self.assertEqual(len(key(4, 1, 1, 1, 1)), ps.KEY4); self.assertEqual(len(key(5, 1, 1, 1, 1)), ps.KEY5)
         self.assertTrue(re.search(r'debug_mode\) == 56 .*gs_split\) == 944 .*um\) == 952 .*\n.*atest\) == 1000', src))
 
     def test_the_host_checks_keys_as_sane_does(self):   # pipe_load leaves out what sane() refuses: build_pipeline loops into fixed stack arrays
@@ -37,12 +37,12 @@ class PipelineSeed(unittest.TestCase):
         self.assertIn('if (!k.key[0] || k.nattr > 16 || k.nbind > 17 || k.ncol > 8 || k.samples > 16 || (k.samples & (k.samples - 1))) { (*bad)++; continue; }', src)
         self.assertTrue(re.search(r'attr\[16\];.*\n.*bind\[17\];.*\n.*cfmt\[8\]', src))
         for s, ok in ((0, True), (1, True), (3, False), (16, True), (32, False)):
-            self.assertEqual(ps.sane(key(4, 1, 1, 1, s)), ok, s)
+            self.assertEqual(ps.sane(key(4, 1, 1, 1, s)), ok, s); self.assertEqual(ps.sane(key(5, 1, 1, 1, s)), ok, s)
 
     def test_old_records_land_where_ppe4_keeps_them(self):
         for ver in (1, 2, 3):
             k = ps.upgrade(ver, key(ver, 0xabc, ncol=3, nattr=5, samples=4))
-            self.assertEqual(k, key(4, 0xabc, ncol=3, nattr=5, samples=4), f'PPE{ver}')
+            self.assertEqual(k, key(5, 0xabc, ncol=3, nattr=5, samples=4), f'PPE{ver}')
             self.assertTrue(ps.sane(k))
 
     def test_merge_keeps_each_key_once_and_drops_what_does_not_decode(self):
@@ -53,8 +53,8 @@ class PipelineSeed(unittest.TestCase):
             b.write_bytes(b'PPE2' + struct.pack('<I', 992) + key(2, 2, 1, 2, 1) + key(2, 3, 1, 2, 1) + bytes(bad))
             ps.main(['x', str(out), str(a), str(b)])
             d = out.read_bytes()
-            self.assertEqual(d[:8], b'PPE4' + struct.pack('<I', ps.KEY4))
-            got = [d[8 + i * ps.KEY4: 8 + (i + 1) * ps.KEY4] for i in range((len(d) - 8) // ps.KEY4)]
+            self.assertEqual(d[:8], b'PPE5' + struct.pack('<I', ps.KEY5))
+            got = [d[8 + i * ps.KEY5: 8 + (i + 1) * ps.KEY5] for i in range((len(d) - 8) // ps.KEY5)]
             self.assertEqual([struct.unpack_from('<Q', k)[0] for k in got], [1, 2, 3])
 
     def test_porter_refuses_a_file_that_is_not_a_record(self):

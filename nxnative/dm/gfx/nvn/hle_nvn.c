@@ -352,13 +352,32 @@ static void ft_log(const tex_t *t, const char *why) {   // the large ones (16 MB
     if (t->L.size >= (16u << 20)) { static int n; if (n++ < 100) LOG("[nvn] texture %llu %ux%ux%u format %#x (%.1f MB) is CPU-written: %s", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, t->L.size / 1048576.0, why); }
 }
 static flush_tex *g_ft; static size_t g_nft, g_cft; static pthread_mutex_t g_ft_mu = PTHREAD_MUTEX_INITIALIZER;
+// tex_flush_upload / tex_dirty_upload are game.tsv rows compiled into game_profile.h (DM_GAME_TEX_FLUSH_UPLOAD / DM_GAME_TEX_DIRTY_UPLOAD), and a port made before the rows were
+// added keeps the defines out of its header (a header that lacks a row is a port porter/host.py accepts, ADDED_DEFINES) -- the compiled gate then never switches, however the
+// tree's profile reads, and the sixth retest's android_lin_packaged row met exactly that (v0.4.0-377-gc2f3ecaa). DM_NVN_TEX_FLUSH / DM_NVN_TEX_DIRTY (settings.tsv, a profile's
+// env rows, env.txt on the device) override the compiled value at the run, so the tracking reaches a port that was not made again; unset, the row stands as before
+static int tex_flush_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_TEX_FLUSH"); v = e ? !!atoi(e) : !!DM_GAME_TEX_FLUSH_UPLOAD; } return v; }
+static int tex_dirty_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_TEX_DIRTY"); v = e ? !!atoi(e) : !!DM_GAME_TEX_DIRTY_UPLOAD; } return v; }
+static uint64_t g_ft_rej_flags, g_ft_rej_other;   // the frame-300 stats line: how many textures the registration left out, and why
 static void ft_add(const tex_t *t) {
     // Buffer textures are views onto the pool buffer the GPU reads directly (tex_mtl in nvn_mtl.m); an upload would push Age of Calamity's 1,048,576-texel R32F one through tex_desc, past Metal's 2D limit
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !t->mem || !t->pool || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
-        (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_COMPRESSIBLE))) return;
+    // tex_dirty_upload: a block-compressed texture's COMPRESSIBLE flag is left out (the flag says "what the GPU may render into", and BC / ASTC are never colour-renderable,
+    // so there it says nothing about who wrote the storage -- the same reading as tex_cpu_uncached's own case in gfx_vk_tex.c). MIO: Memories in Orbit streams its zones that
+    // way (01000A001E978000, seventh retest, v0.4.0-404-g82b1ece9): the game writes each streamed texture's bytes into its pool with plain CPU stores after creating it --
+    // no WriteTexels, no flush, no packaged layout, and the flag set -- so with the flag bailing, nothing registered the texture, its writes were never seen, and its image
+    // stayed a GPU-only one of zeros: the black zones and the black character (the packaged and linear-copy counters read 0 through the streams, and the pools the streams
+    // filled -- "given their buffer at first use", dropped at the eviction -- carried hundreds of MB). The eighth retest (v0.4.0-409-g1bf061e5, the log sent as mio-new.txt)
+    // took the streams for block-compressed and wrong: only the eight boot LUTs (uncompressed, the flag unset) ever registered and poll-marked, none of the zones' streams,
+    // and the write-protection faults were the mesh pool's own 650 MB alone. The Tonic engine's streams are uncompressed RGBA8 with the flag set, which the block-compressed
+    // reading never exempted: with the tracking on, the flag is left out whatever the format (the rows are a per-game opt-in; the packaged path's own guards keep what the
+    // GPU writes: pkg_protect_only in gfx_vk_tex.c, the poll's mtl_tex_gpu_owned), as any texture without the flag always was
+    if (!tex_flush_on() || !t->mem || !t->pool || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) { g_ft_rej_other++; return; }
+    { int bw, bh; nvn_fmt_bpb(t->d.format, &bw, &bh);
+      int comp_ok = (tex_dirty_on() && (bw > 1 || bh > 1)) || (tex_flush_on() && (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE));   // a block-compressed format (BC / ASTC are never colour-renderable, the flag says nothing about who wrote the storage), and with the registration row on any format: MIO's RGBA8 streams carry the flag
+      if (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | (comp_ok ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE))) { g_ft_rej_flags++; return; } }
     pthread_mutex_lock(&g_ft_mu);
     if (g_nft == g_cft && !(g_ft = realloc(g_ft, (g_cft = g_cft ? 2 * g_cft : 1024) * sizeof *g_ft))) die("flush_tex allocation failed");
-    uint64_t st = nvn_dirty_now(); if (DM_GAME_TEX_DIRTY_UPLOAD) nvn_dirty_protect(t->mem, t->L.size);   // see nvn_ft_written
+    uint64_t st = nvn_dirty_now(); if (tex_dirty_on()) nvn_dirty_protect(t->mem, t->L.size);   // see nvn_ft_written
     g_ft[g_nft++] = (flush_tex){t->mem, t->L.size, *t, st, nvn_dirty_span(t->mem, t->L.size)};
     pthread_mutex_unlock(&g_ft_mu);
 }
@@ -371,7 +390,7 @@ static void ft_del_now(uint64_t serial) {   // g_ft_mu held
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == serial) { g_ft[i] = g_ft[--g_nft]; break; }
 }
 static void ft_del(uint64_t serial) {
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !serial) return;
+    if (!tex_flush_on() || !serial) return;
     uint64_t seq = nvn_jobs_queued();
     pthread_mutex_lock(&g_ft_mu);
     if (!seq) ft_del_now(serial);
@@ -386,7 +405,7 @@ static void ft_del_drain(void) {   // the replay thread, at each submission
     pthread_mutex_unlock(&g_ft_mu);
 }
 static void ft_drop(const uint8_t *a, uint64_t n) {   // a pool goes: the textures over it that were never Finalized leave the list (their entries pointed at dead memory and stayed for good)
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !a || !n) return;
+    if (!tex_flush_on() || !a || !n) return;
     pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft;) if (g_ft[i].mem >= a && g_ft[i].mem < a + n) g_ft[i] = g_ft[--g_nft]; else i++;
     pthread_mutex_unlock(&g_ft_mu);
@@ -395,7 +414,7 @@ static void ft_drop(const uint8_t *a, uint64_t n) {   // a pool goes: the textur
 // natively; its 121-layer ASTC terrain material arrays, 42 MB each). They stayed GPU-only textures with content 0, which ASTC decodes as the error colour, and the cave came out magenta.
 // ft_add write-protects a registered texture's pages, and on its first resolution (tex_mtl, submit thread) a write since then makes it CPU-written like a flushed one
 int nvn_ft_written(const tex_t *t) {
-    if (!DM_GAME_TEX_DIRTY_UPLOAD || !t->serial) return 0;
+    if (!tex_dirty_on() || !t->serial) return 0;
     int r = 0; pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == t->serial) {
         if (nvn_dirty_since_span(g_ft[i].span, g_ft[i].mem, g_ft[i].size, g_ft[i].stamp)) { r = 1; g_ft[i] = g_ft[--g_nft]; }
@@ -413,7 +432,7 @@ int nvn_ft_written(const tex_t *t) {
 // Checking every texture at every submission cost TOTK 0.4 ms of submit CPU per frame on the Mac; this way a texture is picked up a few submissions later at most
 enum { FT_POLL_BYTES = 128 << 20 };
 void nvn_ft_poll(void) {
-    if (!DM_GAME_TEX_DIRTY_UPLOAD) return;
+    if (!tex_dirty_on()) return;
     static uint64_t gen; static size_t cur, left;
     static tex_t *hit; static size_t chit; size_t nhit = 0;
     uint64_t now = nvn_dirty_now(), scanned = 0;
@@ -428,10 +447,10 @@ void nvn_ft_poll(void) {
         } else cur++;
     }
     pthread_mutex_unlock(&g_ft_mu);
-    for (size_t i = 0; i < nhit; i++) if (!mtl_tex_gpu_owned(hit[i].serial)) { ft_log(&hit[i], "pages written (poll)"); mtl_tex_cpu_written(&hit[i]); }   // outside g_ft_mu: the ownership check takes the replay's serial table lock
+    for (size_t i = 0; i < nhit; i++) if (!mtl_tex_gpu_owned(&hit[i])) { ft_log(&hit[i], "pages written (poll)"); mtl_tex_cpu_written(&hit[i]); }   // outside g_ft_mu: the ownership check takes the backend's texture table lock
 }
 static void ft_flush(const uint8_t *a, uint64_t n) {
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !a || !n) return;
+    if (!tex_flush_on() || !a || !n) return;
     pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft;)
         if (g_ft[i].mem < a + n && a < g_ft[i].mem + g_ft[i].size) { ft_log(&g_ft[i].t, "flushed"); mtl_tex_cpu_written(&g_ft[i].t); g_ft[i] = g_ft[--g_nft]; } else i++;
@@ -1824,7 +1843,10 @@ static void tsummary(uint64_t frame) {
         py = cy; pk = ck; pw = cw; }
       pi = ci; pc = cc; pd = dr_; pf = frame; }
     uint64_t up, re, fa, pr; mtl_pkg_stats(&up, &re); nvn_dirty_stats(&fa, &pr);
+    uint64_t cw_n = mtl_tex_mark_count();   // textures marked CPU-written (the poll, the first-use check, creation; the backend's own counter)
+    uint64_t list_mb = 0; pthread_mutex_lock(&g_ft_mu); for (size_t i = 0; i < g_nft; i++) list_mb += g_ft[i].size; pthread_mutex_unlock(&g_ft_mu);
     LOG("[nvn] packaged textures: first uploads %llu, re-uploads on pool content change %llu; write-protection faults %llu, pages unprotected before host writes %llu; missed %llu (cumulative)", up, re, fa, pr, mtl_pkg_miss());
+    LOG("[nvn] texture registration: %llu on the list (%llu MB), rejected: %llu by flags, %llu otherwise (layout, buffer target, pool, no storage); textures marked CPU-written so far: %llu", (unsigned long long)g_nft, (unsigned long long)(list_mb >> 20), (unsigned long long)g_ft_rej_flags, (unsigned long long)g_ft_rej_other, (unsigned long long)cw_n);
     memset(g_tn, 0, sizeof g_tn);
 }
 // DM_SLOWFRAME=1 (test switch, read over the log port on a real device): per-frame timings are first stored in a ring of the last 16 frames; dropped frames are judged 8 frames late (GPU / on-screen present times are back by then),
@@ -2703,13 +2725,16 @@ NVN(nvnCommandBufferDrawArraysInstanced, void, NVNcommandBuffer *c, NVNdrawPrimi
 // Indirect-count multi-draws (Monster Hunter Rise's GPU-driven scene: compute culling writes the draw records and a u32 count, then up to max draws are made from them; 1–49 per call,
 // stride 20, the records and counts in its sparse virtual pool). Metal has no draw count read by the GPU, so each multi-draw becomes max ordinary indirect draws that carry the count's address
 // and their index; the replay masks their records on the GPU, zeros past the count (nvn_mtl.m mdx_run; Vulkan: one draw with a count at the group's first, gfx_vk_exec.c mdi_group). Both used to be empty, and the whole scene stayed undrawn
-enum { MDI_MAX = 1024 };
+// The 1,024 cap cut MIO's GPU-driven scene at the knee (maxima 8,192 and 4,594 draws: every draw past the first 1,024 was never made, most of the level; nxnative #941, #1062), which upstream
+// answers by recording a call above the cap as one range the GPU replay masks in batches (c7ba23d). This host's replay has no such path yet, so DM_NVN_MDI_MAX=<n> (an android.tsv env row; at most
+// 65,536) raises the cap per game instead: the same recording the early MIO builds ran. Calls of up to 1,024 keep their per-draw records on every game
+static int mdi_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_MDI_MAX"); v = e && atoi(e) > 0 ? atoi(e) : 1024; if (v > 65536) v = 65536; } return v; }
 NVN(nvnCommandBufferMultiDrawElementsIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNindexType it, NVNbufferAddress ib, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
-    if (max > MDI_MAX) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, MDI_MAX); max = MDI_MAX; }
+    int mm = mdi_max(); if (max > mm) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, mm); max = mm; }
     for (int i = 0; i < max; i++) rec_draw_idx(c, (p_draw_idx){pr, it, 0, 0, 0, 1, ib, ind + (uint64_t)i * (uint64_t)stride, cnt, i, max, (int)stride});
 }
 NVN(nvnCommandBufferMultiDrawArraysIndirectCount, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, NVNbufferAddress ind, NVNbufferAddress cnt, int max, ptrdiff_t stride) {
-    if (max > MDI_MAX) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, MDI_MAX); max = MDI_MAX; }
+    int mm = mdi_max(); if (max > mm) { ONCE_LOG("[RED] indirect-count multi-draw of up to %d draws: only the first %d are made", max, mm); max = mm; }
     for (int i = 0; i < max; i++) rec_draw(c, (p_draw){pr, 0, 0, 1, 0, ind + (uint64_t)i * (uint64_t)stride, cnt, i, max, (int)stride});
 }
 // Whether the host can read n bytes at a guest address: outside a sparse virtual pool always; inside one only where pages are mapped (nvn_mtl.m reads multi-draw counts there)
@@ -2857,6 +2882,19 @@ NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { REC(c, OP
 NVN(nvnCommandBufferSetLineWidth, void, NVNcommandBuffer *c, float w) { (void)c; if (w != 1.0f) ONCE_LOG("SetLineWidth %.2f: Metal has only 1-pixel lines", w); }
 NVN(nvnCommandBufferSetPointSize, void, NVNcommandBuffer *c, float s) { (void)c; (void)s; ONCE_LOG("SetPointSize: the point size comes from the shader"); }
 NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t en, int idx) { *REC(c, OP_PRIM_RESTART, p_prim_restart) = (p_prim_restart){(en & 0xff) != 0, (uint32_t)idx}; }
+// The vertex that supplies flat-shaded inputs: NVN's is the last of each primitive, Vulkan's and Metal's the first. MIO: Memories in Orbit sets the mode once (0; nxnative issue #941)
+// and its visibility-buffer pixel shaders read flat inputs. The enum follows deko3d's DkProvokingVertex (include/deko3d.h: First = 0, Last = 1; Maxwell's own default is the
+// last vertex -- SET_PROVOKING_VERTEX 0x1684, DkRasterizerState defaults to Last), so mode 0 draws with the FIRST vertex, Vulkan's default. This host had it inverted
+// before (0 taken as the last): the eighth retest (v0.4.0-409, mio-new.txt) drew MIO's flat visibility IDs and normals from the wrong vertex -- the shading pass fetched
+// the wrong meshlets' materials (black textures) and flat-lit edges wrong (white edge light). DM_NVN_PROVOKING=first|last overrides it. A game that never calls this draws
+// with the first vertex, as before (Maxwell's default is the last, which without VK_EXT_provoking_vertex this host cannot draw anyway). Metal has no such state (nvn_mtl.m ignores the record)
+NVN_NOPROTO(nvnCommandBufferSetProvokingVertexMode, void, NVNcommandBuffer *c, uint32_t mode) {
+    int last = mode != 0;
+    const char *e = getenv("DM_NVN_PROVOKING");
+    if (e && !strcmp(e, "first")) last = 0; else if (e && !strcmp(e, "last")) last = 1;
+    ONCE_LOG("SetProvokingVertexMode %u: flat inputs are taken from the %s vertex (DM_NVN_PROVOKING=first|last overrides)", mode, last ? "last" : "first");
+    REC(c, OP_PROVOKING_VERTEX, p_provoking_vertex)->last = last;
+}
 // Rasterizer discard: draws run their vertex stage only (with transform feedback, the capture); recorded, and at replay such a draw rasterizes nothing (nvn_mtl.m)
 NVN(nvnCommandBufferSetRasterizerDiscard, void, NVNcommandBuffer *c, uint32_t en) { REC(c, OP_RAST_DISCARD, p_rast_discard)->on = (en & 0xff) != 0; }
 NVN(nvnCommandBufferSetSampleMask, void, NVNcommandBuffer *c, int m) { (void)c; if ((m & 0xffff) != 0xffff) ONCE_LOG("SetSampleMask %#x: ignored by the host for now", m); }
