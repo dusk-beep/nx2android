@@ -16,6 +16,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [ ] AI: THE SOMNIUM FILES · `010089B00D09C000` · profile here
 - [x] Animal Crossing: New Horizons · `01006F8002326000`
 - [ ] ANIMAL WELL · `010020D01AD24000` · profile here
+- [x] Another Crab's Treasure · `0100A21017C42000` · stdalloc_cap 1 GB (boots without --alias-headroom); the flush rows measured (one flush in 110 s of play: Unity's stream is b2t staging rings and linear pool fills, android_b2t_snap / android_lin_packaged carry it -- to retest)
 - [x] Apollo Justice: Ace Attorney Trilogy · `010020D01B890000`
 - [x] ASTRAL CHAIN · `01007300020FA000` · profile here · 30 fps (the game's own) with 1.0.1
 - [x] ASTRONEER · `0100E63013E60000`

@@ -1,0 +1,98 @@
+# Another Crab's Treasure on Android (0100A21017C42000), update 2.0.001.6 (v655360): Aggro Crab's Unity 2020.3.48f1 IL2CPP,
+# FMOD, Nintendo SDK 16.2.4 and NVN 55.15. Ported from seedds/nxnative's profile (1603397c "game: port Another Crab's
+# Treasure 2.0.001.6", 8996f229 "game: default Another Crab's Treasure to 60 fps"): every row below is upstream's, word
+# for word, plus the two streaming rows this fork adds. Upstream's profile has no more than this file, its README and
+# pso_manifest.tsv.gz -- and pso_manifest.tsv.gz is the iOS app's prewarm seed (nvn_mtl.m; build_ipa.sh bundles it
+# beside shader_map.tsv), which the Android host does not read: this tree's prewarm is its own vk_pipelines.bin record
+# (gfx_vk_exec_pipelines.inc), which the device itself records as the game runs. Upstream's Mac playtest reached the
+# opening beach beside the Loan Shark with zero missing shaders or red diagnostics; its split found 62,349 shader
+# stages (62,338 under Data/ and 11 in main), all compiled with zero unresolved binding slots. This tree's split of the
+# same dump found 62,353. depth_mode is upstream's offline pipeline archive's key; this tree's host follows the game's
+# own choice at run time ("[nvn] depth mode near=0"), and the row stays for the next sync with the upstream tree.
+#
+# The Android runs this tree's, on a Xiaomi M2102J20SI (bhima, Snapdragon 855, Adreno 640, Android 13, Mesa Turnip
+# 27.0.0-devel through adrenotools):
+# - 2026-12-05, a plain copy of upstream's game.tsv, no changes made (v0.4.0-391-g4b88e3af, the log sent as
+#   act-crash.log): the game dies on boot writing through the null a refused region returned, at main+0x901120 -- the
+#   crash upstream's bring-up note records for the smaller layout, and the reason its profile caps the reservation
+#   (stdalloc_cap 0x40000000): Unity's nninitStartup hands pool − used (3.14 GB) to StandardAllocator as one address
+#   region, which fits the 4.375 GB alias region, and then reserves its own pools beside it; regions past +4.14 GB are
+#   refused (0x1803). The row needed the host patch this tree reads since "the StandardAllocator cap a profile sets"
+#   (hle_os.c sa_cap). A --alias-headroom 8 re-port (v0.4.0-408-gda758d99, act-texture.log) survived it in a 12.38 GB
+#   alias region instead.
+# - 2026-12-06, the stdalloc_cap host patch in, no --alias-headroom (v0.4.0-412-g95f6704d, the log sent as
+#   act-miss.txt): the game boots in the profile's own layout ("StandardAllocator::Initialize(nullptr, 3.14 GB):
+#   1.00 GB of address space, the profile's stdalloc_cap"; the alias region 4.38 GB), the boot, the movie, the title,
+#   the intro and the opening beach beside the Loan Shark all run, a save is written, and the frame rate holds 60 at
+#   the title and steps down on the beach's GPU load (39 fps on the overlay; GPU p50 5-12 ms). Much of the scene is
+#   still missing, and the log shows exactly the class the two streaming rows are for: Unity re-streams BC textures
+#   over reused CPU-cached pool memory (991 nvnMemoryPoolFlushMappedRange calls at boot; by 140 s 922 live images of
+#   532 MB with 1186 evicted "a newer texture over their memory") while the upload counters stay at 0.0 MB a frame --
+#   a block-compressed texture the CPU fills in place, published with a flush or without one, is an image of zeros
+#   without the rows (Tears of the Kingdom's TexToGo is the same stream). Upstream's game.tsv has neither row (this
+#   fork's rows; ten games on this tree carry them, no Unity game did), so a plain copy of it leaves them off. The
+#   rows' own retest (v0.4.0-413-g0efe784c, the log sent as act-same.txt) measured them: the same beach, the same
+#   missing scene -- the flush-published class is nearly empty (one 4096x4096 BC3 flush in 110 s of play), so the
+#   flush rows are not the carrier; the stream lands by host-written pages and buffer → texture copies out of
+#   staging rings, and the staging rings read after they wrap are android_b2t_snap's and android_lin_packaged's
+#   class (the rows below, with the run's findings in android.tsv's notes). Open whatever they do: the 3 "[alias]
+#   stale read" lines over Unity's dynamic-resolution camera targets (fmt 0x3f: 640x360 sampled while 1280x720
+#   renders over its memory later), which no row of this tree covers -- pass dumps of one (DM_VK_PASSDUMP=1,
+#   DM_VK_TRACE_PASS=-2 then =n) tell what it needs.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	0100A21017C42000
+program_id	0100A21017C42000
+
+# ---- App ----
+name	Another Crab's Treasure
+ipa	AnotherCrabsTreasure.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v655360	2.0.001.6	main=807a2202464d445b25618092ce47802c	subsdk0=091bc184412bfb0ec5e395eafa4f7dd1	sdk=12f161039300861f1054371f0e36b8c9
+package	v655360
+shader_versions	v655360
+
+# ---- Files ----
+# subsdk0 supplies NintendoSDK_movie.
+modules	main subsdk0 sdk
+romfs_marker	Data/data.unity3d
+zip_store	.bank:.dat:.png:.resource:.unity3d:.metallib
+
+# ---- Memory ----
+# The NPDM declares 16 MiB of system resource for virtual address memory.
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+# The 3.14 GiB StandardAllocator reservation leaves little room for Unity's later regions.
+stdalloc_cap	0x40000000
+
+# ---- Graphics ----
+# Match the near-zero depth mode the game selects in NVN.
+depth_mode	zero
+# The opening camera follows elapsed time at 30 and 60 FPS.
+present_interval	display
+fps_target	60
+# This fork's streaming rows (see the header): Unity re-streams its BC textures over pool memory; off is the
+# default on every other profile. tex_dirty_upload needs tex_flush_upload.
+tex_flush_upload	on
+tex_dirty_upload	on
+# The flush row's own retest (v0.4.0-413-g0efe784c, the log sent as act-same.txt) caught one texture in 110 s
+# of play (one 4096x4096 BC3 flush, 16 MB) while the beach streamed ~608 live images of 344 MB: the flush-published
+# class is nearly empty. What carries Unity 2020's stream instead is buffer → texture copies out of staging rings
+# (159 CopyBufferToTexture calls at boot, the beach's magenta quads whole BC/ASTC blocks of another upload) and
+# whatever it fills linearly in play (no TextureBuilderSetStride call at boot, the in-play count is in no log):
+# both read live pool bytes when the submission finally executes, seconds behind a load burst. The two rows
+# below snapshot each at its record, as nxnative's own b2t snapshot does on the Mac (d47fc6a3, BioShock
+# Infinite's blank icons, and this game's clean Mac playtest); off is the default on every other profile, and
+# each is an env row in android.tsv (DM_VK_LIN_PACKAGED) or a line in env.txt away from a live flip.
+android_b2t_snap	on
+android_lin_packaged	on
+
+# ---- Shader split ----
+shader_groups	/Data/=data
+shader_note	Another Crab's Treasure shaders

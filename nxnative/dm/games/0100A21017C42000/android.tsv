@@ -1,0 +1,70 @@
+# Another Crab's Treasure on Android (Aggro Crab's Unity 2020.3.48f1 IL2CPP, FMOD, Nintendo SDK 16.2.4,
+# NVN; update 2.0.001.6, v655360). Ported from seedds/nxnative's profile (1603397c, 8996f229); game.tsv's
+# header says what it keeps of upstream's rows and what this fork adds.
+#
+# On Android (Xiaomi M2102J20SI, bhima, Snapdragon 855, Adreno 640, Android 13, Mesa Turnip 27.0.0-devel
+# through adrenotools):
+# - 2026-12-05, before the profile was in this tree (a copy of upstream's game.tsv, no changes made;
+#   62353-shader split, v0.4.0-391-g4b88e3af, the log sent as act-crash.log): the game dies on boot.
+#   Unity's nninitStartup hands pool − used (3.14 GB) to StandardAllocator as one address region of the
+#   4.375 GB alias region, then reserves its own pools beside it: regions past +4.14 GB are refused (0x1803)
+#   and the game writes through the null a refused region returned, at main+0x901120 -- the same crash
+#   upstream's bring-up note records for the iPhone layout, and the reason its profile caps the reservation
+#   (stdalloc_cap 1 GB, a key this tree reads since "the StandardAllocator cap a profile sets"). The re-port
+#   with --alias-headroom 8 (v0.4.0-408-gda758d99, the log sent as act-texture.log) boots it in a 12.38 GB
+#   alias region instead: the boot, the opening movie, the title, the intro and the opening beach beside the
+#   Loan Shark all run, a save is written, and the frame rate holds 60 at the title and steps to 30 with the
+#   beach's GPU load -- with much of the scene missing (below).
+# - 2026-12-06, the stdalloc_cap host patch in and no --alias-headroom (v0.4.0-412-g95f6704d, the log sent as
+#   act-miss.txt): the game boots in the profile's own 4.38 GB alias layout (the log's line:
+#   "StandardAllocator::Initialize(nullptr, 3.14 GB): 1.00 GB of address space, the profile's stdalloc_cap");
+#   the boot, the movie, the title, the intro and the opening beach all run, a save is written, and the frame
+#   rate holds 60 at the title and about 39 fps on the beach's GPU load (GPU p50 5-12 ms). Much of the scene
+#   is still missing: magenta missing-material surfaces, foliage and foam that is not drawn at all, and a
+#   corrupted screen region -- the class game.tsv's streaming rows (tex_flush_upload / tex_dirty_upload,
+#   both off in that build's copied game.tsv) are for. The log shows Unity re-streaming BC textures over
+#   reused CPU-cached pool memory (991 flushes at boot; 922 live images of 532 MB with 1186 evicted "a
+#   newer texture over their memory" by 140 s) while the upload counters stay at 0.0 MB a frame. Open whatever
+#   they do: the 8 "[alias] stale read" lines over Unity's dynamic-resolution camera targets (fmt 0x3f:
+#   694x390 sampled while 683x385 renders over its memory later), which no row of this tree covers -- pass
+#   dumps of one (DM_VK_PASSDUMP=1, DM_VK_TRACE_PASS=-2 then =n) tell what it needs.
+# - 2026-12-06, the rows on (v0.4.0-413-g0efe784c, the log sent as act-same.txt): the same beach, the same
+#   missing scene -- the flush rows barely fire (one 4096x4096 BC3 flush in 110 s of play, a 16 MB atlas;
+#   "is CPU-written: flushed"), so the flush-published class is nearly empty and the rows are not the carrier.
+#   What the run says instead: the packaged uploads carry 0.07 MB a frame over the 600 presents that load the
+#   beach (608 live images of 344 MB at the same point) while 8,564 more guest pages are host-written into the
+#   pools (the stream landing by file reads) and 1,026 fault through the write protection; the beach's frames
+#   run 24-53 ms with bursts of 1,863 and 349 ms (the load) and 882 draws are left out on pipelines the
+#   background threads had not built ("skipped (no pipeline)", stopping once built -- transient, but a draw
+#   left out whose target is drawn once is lost for the run); and the screenshots show flat magenta quads
+#   (all-zero ASTC blocks, the error colour), black and gray untextured surfaces, and checkered dithered
+#   blocks over the rock faces -- whole BC/ASTC blocks of another upload, the signature of a staging ring
+#   read after it wrapped, which is android_b2t_snap's own (BioShock Infinite's blank icons upstream,
+#   d47fc6a3; MIO's checkered black spots, the fourth retest). The upstream Mac playtest reached the same
+#   beach with zero red diagnostics, and nxnative snapshots b2t sources at the submit already (d47fc6a3: a
+#   64 MiB staging ring flushed at 32 MiB with no fence left 13 of 18 button icons blank) -- the Vulkan
+#   host did not, until game.tsv's android_b2t_snap and android_lin_packaged (the linear pool streams take
+#   the packaged path the same way) landed it here; the two env rows below land them without making the
+#   port again. Still open: the dynamic-resolution camera targets' "[alias] stale read" lines (3 over the
+#   run, fmt 0x3f) and whatever the magenta quads the zero-block census (DM_NVN_ZBLOCK=1) still finds once
+#   the streams are snapshotted.
+status	experimental
+tested	v655360 Xiaomi M2102J20SI (Snapdragon 855, Adreno 640, Android 13, Mesa Turnip 27.0.0-devel)
+package	org.nx2a.act
+orientation	landscape
+# the game's packaged and streamed textures are BCn (BC1-BC3 and BC7 in Data/) and ASTC (the magenta surfaces
+# are the error colour of an all-zero ASTC block)
+requires	bcn
+# the profile was brought up on Turnip on an Adreno 6xx device (Mesa 27.0.0-devel git-c5ef4bdfab)
+vulkan_driver	turnip
+# android_lin_packaged's env row (game.tsv holds its compiled default): linear pool textures take the
+# packaged path -- upload at the record, re-upload on written pages -- instead of lin_copy's live copy of
+# the pool buffer when the submission executes. A port made before the game.tsv row keeps the define out
+# of its game_profile.h (porter/host.py ADDED_DEFINES accepts such a header), so this line is what switches
+# a port that was not made again; 0 in env.txt turns it back off live.
+env	DM_VK_LIN_PACKAGED=1
+# The beach's load burst held the GPU back 1.9 s at its worst (frames of 1,863 and 349 ms) and the replay
+# left out 882 draws on pipelines the background threads had not built. Every pipeline builds on the replay
+# thread instead: no draw is left out, and a build's 20-35 ms lands in the load bursts that already stall
+# (MIO's own guard for the same shape, its second retest). 1 in env.txt restores the background threads.
+env	DM_VK_ASYNC_PIPE=0
