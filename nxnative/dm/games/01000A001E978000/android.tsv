@@ -236,3 +236,17 @@ env	DM_GPU_TURBO=0
 # pass fetched wrong meshlets (black textures too) and flat-lit edges wrong. Inverted since.
 env	DM_NVN_TEX_FLUSH=1
 env	DM_NVN_TEX_DIRTY=1
+#
+# 2026-12-06, the ninth retest (the same build, the log sent as mio-final.log, 19 minutes of play): both fixes hold -- the zones and the
+# protagonist are whole -- and the run's own numbers name the frame's limit. The 3D areas run frame work p50 34.4-39.6 ms (26-28 fps,
+# 44-126 of 300 presents dropped a window, on-screen p99 50-67 ms) against the 33.3 ms period, of which the GPU's own p50 is 25.9-32.4 ms
+# (creeping to 36.3 in the 19th minute: the SoC's thermal ceiling; thermal -1 all run) and the replay only 6.4-8.7 ms a frame (110-150
+# draws, 85-130 dispatches; queue submit 0.04-0.25 ms; texture uploads and linear copies ~0). The rest of the frame is the copied mesh
+# pool's sync: with a shadow pool every submission first waits out the last submission's fence (gfx_vk_core.c begin_segment) before it
+# scans -- submit+present p50 24-42 ms of exactly that wait -- while the sync itself copied 0.00-0.54 MB a submission in the steady state
+# (3.25 MB at the loads; the mesh pool is read-only to the game's shaders, so nothing of it merges). DM_VK_POOL_SYNC_WAIT_MB below moves
+# the wait onto a sync that copies at least 1 MB (a load): the clean and small syncs of the steady state skip it, the frame's 6-9 ms of
+# translation overlap the GPU frame, and the frame period is the GPU's own -- 30 holds while the GPU fits the 33.3 ms period, and the hot
+# last third tracks the throttled GPU instead of paying the wait on top of it. It needs the DM_VK_POOL_READBACK_RANGES row above (its 2026-12-05 note).
+# Not yet measured on a device with the row.
+env	DM_VK_POOL_SYNC_WAIT_MB=1

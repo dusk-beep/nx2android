@@ -1142,6 +1142,19 @@ void vk_pool_set_flags(const void *mem, int flags) {
     pthread_rwlock_unlock(&g_pool_mu);
 }
 static uint64_t g_sync_bytes, g_sync_full;   // copied pools: bytes copied by the incremental sync, full copies
+static uint64_t g_fence;   // fence of the last commit (defined here: the sync's lazy wait below reads it; the submission ring commits it under g_sub_lock)
+int mtl_wait(uint64_t fence, uint64_t timeout_ns);   // (defined with the submission ring below; the sync's lazy wait calls it with no pool lock held)
+int vk_readback_ranges(void);   // (the same file's, below the slots: the submission's merges are narrowed to its recorded ranges)
+// DM_VK_POOL_SYNC_WAIT_MB (start-up, a profile's env row): with a copied pool every submission's sync first waits out the last submission's fence -- the GPU done
+// reading the shadow, the completion thread's copy-back past it -- before it scans a byte, so the frame's record and replay never overlap the GPU work of the
+// frame before. MIO (Xiaomi M2102J20SI, Adreno 640; the ninth retest's log): the 3D areas' frame work p50 36-39 ms held GPU p50 25-32 and submit+present p50
+// 24-42 of exactly that wait, while the sync copied 0.00-0.54 MB a submission in the steady state (3.25 MB at the loads) and the mesh pool is read-only to the
+// game's shaders (the per-bind record: nothing of it merges). With this row the sync waits only when it copies at least this many MB (a load); a smaller one
+// copies without the wait, which is what the hardware does too -- the game writes its dynamic mesh regions into the same memory the GPU may still be reading,
+// n-buffered -- and the frame's 6-9 ms of translation overlaps the GPU frame. A pool with nothing to copy touches no byte and skips its bookkeeping, so the
+// next sync can run before this submission's completion without the whole-pool baseline snapshot. It needs DM_VK_POOL_READBACK_RANGES with it: a completion
+// that merges the whole pool (the row off, or the submission's merges not narrowed) reads the shadow a sync that skipped the wait may write, so those wait
+static int sync_wait_mb(void) { static int w = -1; if (w < 0) { const char *e = getenv("DM_VK_POOL_SYNC_WAIT_MB"); w = e ? atoi(e) > 0 ? atoi(e) : 0 : 0; } return w; }
 // Copied pools: the guest's bytes into the GPU copy. The first sync copies the whole pool; later ones copy only the 64 KB blocks with pages the CPU wrote since the last
 // sync (nvn_dirty's write-protect tracking: a block is protected again before it is copied, so a write during the copy is caught by the next sync). An 860 MB
 // pool copied whole at every submission (Unicorn Overlord on a Legion Y700 2023) ran at a few frames a second
@@ -1161,10 +1174,14 @@ static void dc_cvac_range(const void *addr, size_t len) {
 }
 static void vk_pools_sync_(VkCommandBuffer cb) {
     (void)cb;
+    int waitmb = sync_wait_mb(), waited = 0;   // DM_VK_POOL_SYNC_WAIT_MB: the fence wait moved in here, onto a sync that copies; `waited` outlives the restart
+restart:;   // back here with no lock held: the wait needs the completion thread free to pass the fence, and its merge takes this same (read) pool lock
     int diag = mem_diag_on(); uint64_t ns[4] = {0}, amount[4] = {0};
     uint64_t reason_count[4] = {0}, reason_bytes[4] = {0};
     int zc_flush = vk_quirk(VQ_ZC_FLUSH);   // Mali: CPU-cached AHB is not IO-coherent with the GPU
 #define SYNC_MEASURE(k, n, op) do { if (diag) { uint64_t t_ = mem_diag_ns(); op; ns[k] += mem_diag_ns() - t_; amount[k] += (n); } else { op; } } while (0)
+#define SYNC_LAZY_WAIT(bytes) do { if (waitmb && !waited && !((bytes) < (uint64_t)waitmb << 20 && vk_readback_ranges())) { \
+        pthread_rwlock_unlock(&g_pool_mu); mtl_wait(g_fence, ~0ull); waited = 1; goto restart; } } while (0)   // a sync under the threshold, its merges narrowed: no wait
     enum { BLK = 64 << 10 };
     pthread_rwlock_rdlock(&g_pool_mu);
     for (int i = 0; i < g_npool; i++) {
@@ -1183,9 +1200,16 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
             if (zc) {
                 SYNC_MEASURE(2, size, dc_cvac_range(lo, size));
             } else {
+                SYNC_LAZY_WAIT(size);   // a first full copy over the threshold (a load) waits as before; a small fresh pool does not (nothing reads it yet)
                 SYNC_MEASURE(2, size, memcpy(p->shadow, lo, size)); SYNC_MEASURE(3, size, memcpy(p->baseline, p->shadow, size)); pool_cache_sync(p, 0, 0, size);
             }
             g_sync_bytes += size; g_sync_full++; p->synced = 1; p->baseline_complete = 0; p->stamp0 = p->stamp = st; continue;
+        }
+        // DM_VK_POOL_SYNC_WAIT_MB: this pool's dirty bytes decide the wait before any of them is copied (the scan below again: through the wait the set only grows)
+        if (waitmb && !zc && !waited) {
+            uint64_t sum = 0;
+            for (uint64_t off = 0; off < size; off += BLK) { uint64_t n = size - off < BLK ? size - off : BLK; if (nvn_dirty_since_span(p->span, lo + off, n, p->stamp0)) sum += n; }
+            SYNC_LAZY_WAIT(sum);
         }
         // judged against the sync before the last: a write whose fault took its generation before the last sync's stamp but stored it after that sync looked
         // at its block would otherwise never count (its page is writable from then on, and clean by every later stamp). A dirty block is copied twice
@@ -1204,10 +1228,15 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
             g_sync_bytes += n;
             if (off < first) first = off; last = off + n;
         }
+        // DM_VK_POOL_SYNC_WAIT_MB: a pool with nothing to copy touches no byte, so its stamps and the completion's baseline flag stay as they are and the next
+        // sync can run before this submission's completion without the whole-pool snapshot below reading a flag a dirty sync left 0: that sync's per-block
+        // baseline update (baseline_complete was 1 after the wait it took) already aligned it, and a merge narrowed to the submission's ranges reads no other byte
+        if (waitmb && !zc && !last && vk_readback_ranges()) continue;
         // A full merge already refreshed the baseline; only uploaded blocks changed. A pool synced again with no merge since (no completion) takes a full snapshot.
         if (diag) { ns[0] += mem_diag_ns() - scan_start - (ns[1] + ns[2] + ns[3] - work_start); amount[0] += size; }
         if (!zc && !p->baseline_complete) {
             if (diag) { int reason = p->flags & 0x2 ? 2 : 3; reason_count[reason]++; reason_bytes[reason] += size; }
+            SYNC_LAZY_WAIT(~0ull);   // the snapshot reads the whole shadow while the GPU may still be writing it: it always waits (a clean sync skips it above)
             SYNC_MEASURE(3, size, memcpy(p->baseline, p->shadow, size));
         }
         if (!zc && last) pool_cache_sync(p, 0, first, last);
@@ -1218,6 +1247,7 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
     if (diag) for (unsigned k = 0; k < 4; k++) mem_diag_note(6 + k, mem_diag_ns() - ns[k], amount[k]);
     if (diag) mem_diag_baselines(reason_count, reason_bytes);
 #undef SYNC_MEASURE
+#undef SYNC_LAZY_WAIT
     static uint64_t n, last; if (++n % 600 == 0) { VKLOG("copied pools: %.1f MB synced in the last 600 submissions (%.2f MB each), %llu full copies so far", (g_sync_bytes - last) / 1048576.0, (g_sync_bytes - last) / 600.0 / 1048576.0, (unsigned long long)g_sync_full); last = g_sync_bytes; }
 }
 // Copied pools after a submission: merge GPU changes against their baseline, preserving independent CPU writes made after the sync. Never-synced pools are left alone.
@@ -1353,7 +1383,6 @@ void vk_pass_report(void) {   // the most expensive passes since the last report
 }
 // one submission at a time: the game's (hle_nvn.c holds its own lock around them) and the backend's own (texel readback, present)
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_fence;   // fence of the last commit
 static VkSemaphore g_timeline;   // submission f signals the value f (V.has_timeline), else g_fring[f % NFRING]
 #define NFRING 16   // more than the submissions in flight (NSLOT: mtl_sub_begin's slot_recycle waits for the slot's last one)
 static VkFence g_fring[NFRING];
@@ -1613,7 +1642,8 @@ static void begin_segment(int continuing) {
     g_shadow_pools = shadow;
     if (shadow) {
         int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
-        mtl_wait(g_fence, ~0ull); if (diag) mem_diag_note(0, t, 0);
+        if (!sync_wait_mb()) mtl_wait(g_fence, ~0ull);   // DM_VK_POOL_SYNC_WAIT_MB: the sync takes the wait itself, only over its threshold, so the frame's translation can overlap the GPU work
+        if (diag) mem_diag_note(0, t, 0);
         vk_pools_sync(NULL);
     } else if (vk_quirk(VQ_ZC_FLUSH)) {
         vk_pools_sync(NULL);
