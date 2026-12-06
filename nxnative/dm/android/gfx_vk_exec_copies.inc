@@ -32,6 +32,12 @@ static int b2t_snap(uint64_t span) {   // → 1: this copy's source goes to the 
     if (g_b2t_snap_bytes + span > (uint64_t)B2T_SNAP_MB << 20) { static int said; if (!said++) VKLOG("[RED] buffer → texture copies past the snapshot budget of a submission (%d MB): from here they read the live pool buffer again, as they always did", B2T_SNAP_MB); return 0; }
     g_b2t_snap_bytes += span; return 1;
 }
+// The copies' counters, for the replay's per-frame line (gfx_vk_present.c): the third carrier of texture content, beside the packaged uploads (g_pkg_*) and the
+// linear copies (g_lin_*). ACT (Another Crab's Treasure, Unity 2020.3.48f1 on SDK 16.2.4) streams its zones' textures whole by these copies: through its whole
+// -415 run the packaged path carried no more than 0.05 MB a frame (the per-frame line's 'texture uploads'; the [nvn] line's 'first uploads' is the Mac's counter,
+// a stub's 0 on Android, gfx_common.c mtl_pkg_stats) while its beach held 608 live images of 344 MB (the -413 retest's count), and no counter, log line or
+// census watched the copies -- a carrier the logs cannot see cannot be ruled the magenta quads' origin (its flat magenta quads are the ASTC error colour)
+uint64_t g_b2t_n, g_b2t_bytes;
 static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     vk_end_pass_land();
     vkimg_t *im = vk_tex(c->tex); const vkfmt_t *f = vk_fmt(c->tex->d.format);
@@ -54,6 +60,7 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     int decode = f->dec && to_texture;
     if (f->dec && !to_texture) { VKRED_ONCE(71, "copy of a BC texture decoded on the CPU into a buffer: skipped"); return; }
     VkBuffer b = VK_NULL_HANDLE; VkDeviceSize o = 0;
+    const uint8_t *b2t_src = NULL;   // the snapshot branch's scratch (the census below reads the copy's own source)
     if (decode) {   // BC formats the device lacks: stage through sparse-aware CPU reads before decoding
         uint64_t cols = ((uint64_t)w + bw - 1) / bw, rows = ((uint64_t)h + bh - 1) / bh;
         if (!f->bpb || cols > UINT64_MAX / f->bpb) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; }
@@ -106,8 +113,43 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         static int noted; if (!noted++) VKLOG("buffer → texture copies read the source snapshotted at the submission (android_b2t_snap)");
         VkBuffer sb; VkDeviceSize so; uint8_t *p = vk_scratch(span, 16, &sb, &so);
         vk_ubd_read(c->src, span, p);
-        b = sb; r.bufferOffset = so;
+        b = sb; r.bufferOffset = so; b2t_src = p;
     } else r.bufferOffset = o;
+    // The b2t instrument (ACT's magenta quads): every copy counted, its source census'd under DM_NVN_ZBLOCK -- the packaged path's census (gfx_vk_tex.c
+    // pkg_upload_) never sees a stream that rides these copies, so its silence said nothing about the copies' own bytes. The census counts per row of the
+    // region, the stride padding between the rows aside (an all-zero 16-byte ASTC block decodes as the error colour): a [zb] b2t line says the bytes were
+    // zero when they arrived (the game's own ring or the host's read), a clean census with the quads still on screen says the image lost them later,
+    // and 'b2t copies 0.0' in the per-frame line says the stream rides none of the three carriers at all
+    if (to_texture) {
+        g_b2t_n++; g_b2t_bytes += span;
+        { static int n; const char *e = getenv("DM_VK_LOG_UPLOADS"); if (e && atoi(e) && n < 400) { n++;   // which textures the copies fill, and from what
+            VKLOG("b2t: serial %llu %ux%ux%u nvn format %#x (vk %d) target %d levels %u: region %d,%d,%d %ux%ux%u level %u layers %u+%u, %llu bytes, source %s",
+                  (unsigned long long)c->tex->serial, c->tex->d.width, c->tex->d.height, c->tex->d.depth, c->tex->d.format, f->vk, c->tex->d.target, im->levels,
+                  c->r.xoffset, c->r.yoffset, c->r.zoffset, w, h, depth, r.imageSubresource.mipLevel, r.imageSubresource.baseArrayLayer, r.imageSubresource.layerCount,
+                  (unsigned long long)span, b2t_src ? "snapshot" : "live pool"); } }
+        if (!decode && c->tex->d.format >= 0x79 && c->tex->d.format <= 0x94 && f->bpb == 16) {   // the ASTC range (include/nvn.h): 16 bytes a block
+            static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_ZBLOCK"); on = e != NULL; }
+            if (on) {
+                const uint8_t *src = b2t_src; uint8_t *tmp = NULL;
+                if (!src && (tmp = malloc((size_t)span))) { vk_ubd_read(c->src, span, tmp); src = tmp; }   // the live branch: read the span now, as the snapshot would
+                if (src) {
+                    uint64_t cols = ((uint64_t)w + bw - 1) / bw, rows = ((uint64_t)h + bh - 1) / bh;
+                    uint64_t srb = ((uint64_t)(rowlen ? rowlen : w) + bw - 1) / bw, srows = ((uint64_t)(imgh ? imgh : h) + bh - 1) / bh;
+                    uint64_t pitch = srb * 16, slice = srows * pitch, nz = layered ? r.imageSubresource.layerCount : depth, zero = 0, tot = 0;
+                    for (uint64_t l = 0; l < nz; l++) for (uint64_t y = 0; y < rows; y++) {
+                        const uint64_t *q = (const uint64_t *)(src + (size_t)(l * slice + y * pitch));
+                        for (uint64_t i = 0; i < cols; i++) { zero += !(q[2 * i] | q[2 * i + 1]); tot++; }
+                    }
+                    if (zero) { static int nl; if (nl++ < 200)
+                        VKLOG("[zb] b2t ser=%llu format %#x %ux%u levels %u target %d: region %d,%d,%d %ux%ux%u level %u layers %u+%u: %llu/%llu all-zero blocks (%.0f%%), source %s",
+                              (unsigned long long)c->tex->serial, c->tex->d.format, c->tex->d.width, c->tex->d.height, im->levels, c->tex->d.target,
+                              c->r.xoffset, c->r.yoffset, c->r.zoffset, w, h, depth, r.imageSubresource.mipLevel, r.imageSubresource.baseArrayLayer, r.imageSubresource.layerCount,
+                              (unsigned long long)zero, (unsigned long long)tot, tot ? 100.0 * zero / tot : 100.0, b2t_src ? "snapshot" : "live pool"); }
+                }
+                free(tmp);
+            }
+        }
+    }
     if (g_watch_off >= 0) { char w[96]; snprintf(w, sizeof w, "buffer copy %s (buffer %#llx, %dx%d)", to_texture ? "destination" : "source", (unsigned long long)c->src, c->r.width, c->r.height); vk_watch(im, w); }
     if (to_texture) { vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); im->gpu_w = 1; }
     else { vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
